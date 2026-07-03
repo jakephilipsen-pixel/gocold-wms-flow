@@ -49,3 +49,34 @@ full at the batch hard stop before any write.
 After a full 5c run: carton (`CT`) dims are written for the CT cohort; **each-level dims for
 those 81 SKUs remain empty (pending 5d)**, the ~367 EA-only SKUs are the each path's job, and the
 7 `CTN`/`PLT` no-EA SKUs are **deferred and undecided**. Dims are **not** "done".
+
+## Status 2026-07-04 — DIMS DATA TASK CLOSED (hand-populated)
+
+- CC product master hand-populated with Each dims for all in-scope active products: 421/421.
+- Full magnitude pass run against CC export (MASTER-PRODUCTS-TFC.xlsx): zero gross factor
+  errors; family volume cross-check (vol vs group median) clean. HL-6VA L=4 fat-finger
+  corrected during the 5-HL entry.
+- NO armed each-bulk run pending or required for this batch. HEAD ÷1000 fix is hygiene for
+  future writes only (Commit 1). Pipeline stays disarmed / default-closed.
+
+### Exclusion (permanent)
+- Product Group == "POS - Display Stands" (21 active products) excluded from dims scope.
+  Picked from a separate area, non-standard sizing, absent from 90 days of sale orders.
+  Key the exclusion on the Product Group field so it survives any master re-export.
+
+### Missing-dims handling
+- Skip-and-log any product with blank/partial Each L/W/H. Never partial-write.
+
+### CT decision (permanent — DO NOT RENAME)
+- 81 active products carry a 2-char "CT" UoM that fails CC's 3–64 name rule and poisons the
+  dims-write path for every sibling UoM on the product.
+- CT stays PERMANENT HAND-ENTRY. Renaming is prohibited: SAP owns UoM codes upstream and a
+  rename risks breaking the SAP integration.
+- Skip-guard stays in place permanently for these. Pipeline will never own CT-carrying dims.
+- Note: 1 of 81 CT UoMs carries dims (inconsistent, harmless — M-DIMS is Each-level).
+
+### OPEN RISK — SAP→CC clobber
+- If the SAP→CC sync writes UoM dimension fields and SAP does not carry dims, the next sync
+  could wipe the hand-entered dims. Same failure class as WMS re-export clobbering the barcode
+  master. OPEN: does SAP→CC sync write UoM dims? Until answered, hand-entered dims are not
+  guaranteed durable.
