@@ -45,6 +45,14 @@ regressions detectable:**
   `test_dim_loader` case, or a non-data test newly fails. Don't read data-less
   `test_wave_runner` errors as breakage.
 
+**Pre-build gate for a sale-order WRITE surface (MUST-DO before building, added 2026-07-04):**
+before building any sale-order (outbound-order) **write** path — the next write surface beyond
+dims — **probe whether the 2-char "CT" UoM name trips CC validation on the sale-order write path**
+the same way it poisons the dims write (§2.7). **81 products (~19% of the catalogue)** carry that
+2-char name; on the sale-order surface — a **higher blast radius** than a per-UoM dims PATCH —
+they could poison writes identically. **Characterise this before committing to the surface**, not
+after a live failure.
+
 ---
 
 ## 2. Write-safety: every place that can issue a non-GET to CartonCloud
@@ -263,6 +271,43 @@ Caveat carried into the spine: the customer-id allow-list (WRITE_ENABLEMENT_PLAN
 §2.3) admits **all 1111** products under this customer, not just the 46 active —
 the active-status / `s`-prefix selection is operational, layered on top of the
 customer-id safety boundary, not the boundary itself.
+
+---
+
+## 6. Dims data task — CLOSED via hand-entry (2026-07-04)
+
+Supersedes the earlier "build the all-SKU each-write → disarmed preview → arm and run →
+spot-check → commit" runlist. **The dims data task is closed by hand-entry, not by an automated
+live run:**
+
+- **Dims data task closed via hand-entry** (see [DIMS_UOM_STATE.md](DIMS_UOM_STATE.md) status
+  block 2026-07-04). The CC product master is hand-populated with Each dims for **all in-scope
+  active products — 421/421**, magnitude-verified against the CC export (`MASTER-PRODUCTS-TFC.xlsx`):
+  zero gross factor errors, family volume cross-check clean.
+- The **÷1000 (metres) conversion landed as pipeline hygiene only** (`dims_write.capture.mm_to_m`,
+  `MM_PER_METRE = 1000.0`) — for FUTURE writes, **not** a gate to a live run. **No live dims run is
+  pending or required for this batch.** The write spine remains **default-closed**
+  (`write_enabled=False`, base allow-list sandbox-only, `CC_LIVE_PROMOTION` disarmed).
+- **POS - Display Stands** (21 active products) is a **permanent exclusion** from dims scope —
+  picked from a separate area, non-standard sizing, absent from 90 days of sale orders. The
+  exclusion is keyed on the **Product Group** field so it survives any master re-export.
+- **Missing-dims handling:** skip-and-log any product with blank/partial Each L/W/H —
+  **never partial-write.**
+- **CT stays permanent hand-entry** — the 2-char "CT" UoM fails CC's 3–64 name rule and poisons
+  the dims-write path for every sibling UoM on the product; the skip-guard
+  (`find_poisoning_uoms` / `block_on_poisoning_uom`) is **permanent**. Renaming is prohibited
+  (see data ownership below). 1 of 81 CT UoMs carries dims (inconsistent, harmless — M-DIMS is
+  Each-level).
+
+### Data ownership — SAP is upstream master for product/UoM identity
+**SAP is the upstream master for product/UoM identity.** CC remains the **system of record for
+the warehouse domain**, but **UoM codes/names originate in SAP** — so **DO NOT "fix" the CT UoM
+in CC** (a rename risks breaking the SAP→CC integration; SAP owns the code upstream).
+
+**OPEN item — SAP→CC dims-clobber:** if the SAP→CC sync writes UoM dimension fields and SAP does
+not carry dims, the next sync could **wipe the hand-entered dims** — the same failure class as a
+WMS re-export clobbering the barcode master. **OPEN: does the SAP→CC sync write UoM dims?** Until
+answered, the hand-entered dims are **not guaranteed durable**.
 
 ---
 
