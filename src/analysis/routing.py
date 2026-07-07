@@ -58,13 +58,15 @@ PALLET_USABLE_CUBE_MM3 = (
     PALLET_FOOTPRINT_L_MM * PALLET_FOOTPRINT_W_MM * PALLET_USABLE_HEIGHT_MM
 )
 
-# Default Stream 1 trigger. Calibrated 2026-06-08 against a 90-day order window
-# (6,085 orders): 0.51 is the 90th-percentile knee of real cube-fractions and
-# catches pallet picks from ~56 cartons up - the bottom of Go Cold's 60-90 carton
-# pallet range. Full pallets are caught regardless via the position method
-# (cartons / cartons_per_pallet); this threshold only governs partial pallets.
-# Retune with scripts/calibrate_pallet_cube.py; override per-run via the flag.
-DEFAULT_PALLET_FRACTION_THRESHOLD = 0.51
+# Default Stream 1 trigger — an order at/above this cube-fraction is SPLIT OFF as
+# its own pallet job (picks its own pallet, releases on its own) rather than going
+# into a combined batch wave. Originally calibrated 0.51 (2026-06-08, the
+# 90th-percentile knee over a 90-day / 6,085-order window). Operator dropped it to
+# 0.31 on 2026-07-07 to split more mid-size orders off the combined waves. Full
+# pallets are caught regardless via the position method (cartons /
+# cartons_per_pallet); this threshold only governs partial pallets. Retune with
+# scripts/calibrate_pallet_cube.py; override per-run via the flag.
+DEFAULT_PALLET_FRACTION_THRESHOLD = 0.31
 
 # Default wave release rule - polled hourly 09:10..13:10 (Melbourne local),
 # releasing earlier if accumulated cartons reach the threshold; 13:10 is the
@@ -80,11 +82,28 @@ DEFAULT_EARLY_RELEASE_CARTONS = 30
 # and are not subject to this (operator rule 2026-07-07).
 DEFAULT_MIN_PALLET_FRACTION = 0.81
 
+# Run groups exempt from the accumulation hold: their undersized wave orders
+# release on every poll without waiting to fill a pallet (operator rule
+# 2026-07-07 — SubZero orders must go out each poll, never held). The names must
+# match the canonical run label produced by dispatch.run_alias.canonicalise_run.
+DEFAULT_NO_ACCUMULATE_RUNS: frozenset[str] = frozenset({"SUB ZERO"})
+
 # Stream identifiers - used in output and downstream tooling.
 STREAM_PALLET = "1_pallet_pick"
 STREAM_BYPASS = "2_wave_bypass"
 STREAM_BENCH = "3_wave_bench"
 STREAM_UNCLASSIFIED = "0_unclassified"  # missing dims; needs measurement
+
+# Labels for combine-zones mode: undersized bypass+bench orders from many runs
+# are pooled into one batch-pick wave, then sorted to drivers afterwards. The
+# wave spans runs, so its run_group is MIXED and each order carries its own
+# driver on the per-order sheet.
+STREAM_COMBINED = "combined"
+MIXED_RUN = "MIXED"
+# Cube ceiling for one combined batch-pick wave (a full pallet). A wave closes
+# and releases once its accumulated cube reaches this; the trailing remainder is
+# held for the next poll (operator 2026-07-07: "up to 1.0 per wave").
+DEFAULT_COMBINE_CAP = 1.0
 
 
 @dataclass
@@ -728,6 +747,9 @@ def plan_waves(
     include_immediate_streams: bool = False,
     min_pallet_fraction: float = DEFAULT_MIN_PALLET_FRACTION,
     hold_underfilled: bool = False,
+    no_accumulate_runs: frozenset[str] = DEFAULT_NO_ACCUMULATE_RUNS,
+    combine_zones: bool = False,
+    combine_cap: float = DEFAULT_COMBINE_CAP,
 ) -> WavePlan:
     """Group wave-eligible orders into release waves.
 
@@ -735,8 +757,20 @@ def plan_waves(
     (received_date, run_group) group and release a wave once their cube reaches
     min_pallet_fraction (0.81) pallets; a run still under that is HELD for the
     next poll (hold_underfilled) and flushed only at the final 13:10 cutoff.
+    Runs in ``no_accumulate_runs`` (e.g. SubZero) skip the hold entirely — their
+    undersized orders release as one wave every poll, never accumulating.
     Pallet jobs (>= the pallet threshold) release on their own, grouped by run —
     they never wait (operator 2026-07-07).
+
+    ``combine_zones`` switches the undersized handling from per-run waves to
+    cross-run batch picks: all non-SubZero bypass+bench orders (fully combined,
+    both streams) are pooled per received_date and packed WHOLE-run into waves of
+    up to ``combine_cap`` (1.0) pallet of cube — small runs share a wave, a run
+    larger than the cap splits, and no run ever straddles a wave boundary (so a
+    driver's orders come off one pick). Each wave is MIXED-run; every order keeps
+    its own driver so the sheet can sort picks to drivers afterwards. SubZero
+    still releases every poll; pallet jobs still release on their own. This cuts
+    wave count when many small runs would otherwise each spawn a near-empty wave.
 
     When ``include_immediate_streams`` is True, stream 0 (unclassified /
     missing-dims) emits ONE immediate side-sheet per (received_date, run_group)
@@ -783,14 +817,38 @@ def plan_waves(
     # under that is HELD in awaiting-pick-and-pack for the next poll
     # (hold_underfilled) and only released at the final 13:10 cutoff. Pallet jobs
     # do NOT wait — they release on their own (see the pallet block below).
+    # Runs in no_accumulate_runs (SubZero) are exempt from the hold: their
+    # undersized orders release as one wave immediately, every poll.
     held_ids: list = []
     eligible = work[work["stream"].isin([STREAM_BYPASS, STREAM_BENCH])].copy()
-    if not eligible.empty:
+    if not eligible.empty and combine_zones:
+        _plan_combined_waves(
+            eligible, run_group_col, no_accumulate_runs, combine_cap,
+            hold_underfilled, held_ids,
+            waves_per_order_rows, waves_summary_rows,
+        )
+    elif not eligible.empty:
         eligible = eligible.sort_values(
             ["receive_date", run_group_col, "stream", "ts_packed"]
         ).reset_index(drop=True)
         for keys, group in eligible.groupby(group_keys, sort=False, dropna=False):
             receive_date, run_group, stream = keys
+
+            # No-accumulate runs (SubZero): release everything now, never held.
+            if run_group in no_accumulate_runs:
+                wave_orders = [{
+                    "so_id": row.so_id,
+                    "cartons": float(row.total_cartons),
+                    "ts_packed": row.ts_packed,
+                } for row in group.itertuples(index=False)]
+                wave_id = _make_wave_id(receive_date, run_group, stream, 1)
+                _emit_wave(
+                    wave_id, receive_date, run_group, stream, 1,
+                    wave_orders, "no_accumulate",
+                    waves_per_order_rows, waves_summary_rows,
+                )
+                continue
+
             accumulated = 0.0
             wave_idx = 1
             wave_orders: list[dict] = []
@@ -935,6 +993,10 @@ def _emit_wave(
             "cartons": o["cartons"],
             "ts_packed": o["ts_packed"],
             "stream": stream,
+            # In combine-zones mode the wave is MIXED-run; each order keeps its
+            # own driver so pickers can sort to drivers after the batch pick.
+            # None on single-run waves (the wave's run_group already names it).
+            "driver": o.get("driver"),
         })
     summary_rows.append({
         "wave_id": wave_id,
@@ -946,3 +1008,117 @@ def _emit_wave(
         "order_count": len(wave_orders),
         "total_cartons": total_cartons,
     })
+
+
+def _plan_combined_waves(
+    eligible: pd.DataFrame,
+    run_group_col: str,
+    no_accumulate_runs: frozenset[str],
+    combine_cap: float,
+    hold_underfilled: bool,
+    held_ids: list,
+    per_order_rows: list[dict],
+    summary_rows: list[dict],
+) -> None:
+    """Cross-run batch-pick planning (combine_zones=True).
+
+    SubZero (no_accumulate) runs still release every poll, one wave per
+    (date, run), never held. Every other undersized order — both streams,
+    fully combined — is pooled per received_date and packed into MIXED-run
+    waves of up to ``combine_cap`` pallet of cube.
+
+    Runs are packed WHOLE (a run's orders never straddle a wave boundary, so a
+    driver's orders come off a single pick): each run is one unit, and units are
+    next-fit packed largest-first into <= cap waves. Only a run whose own cube
+    exceeds the cap is pre-split into <= cap chunks (the legit "big run stays
+    split"). Each order carries its own ``driver``. The trailing open wave (the
+    remainder that couldn't be closed) is held for the next poll unless
+    hold_underfilled is False (final cutoff), which flushes it.
+    """
+    def _order_dict(row) -> dict:
+        return {
+            "so_id": row.so_id,
+            "cartons": float(row.total_cartons),
+            "ts_packed": row.ts_packed,
+            "driver": getattr(row, run_group_col),
+        }
+
+    def _pf(row) -> float:
+        pf = getattr(row, "pallet_fraction", 0.0)
+        return 0.0 if pd.isna(pf) else float(pf)
+
+    is_subzero = eligible[run_group_col].isin(no_accumulate_runs)
+
+    # SubZero: exempt from the hold — one combined wave per (date, run) now.
+    subz = eligible[is_subzero].sort_values(
+        ["receive_date", run_group_col, "ts_packed"])
+    for keys, group in subz.groupby(
+        ["receive_date", run_group_col], sort=False, dropna=False
+    ):
+        receive_date, run_group = keys
+        wave_orders = [_order_dict(r) for r in group.itertuples(index=False)]
+        wave_id = _make_wave_id(receive_date, run_group, STREAM_COMBINED, 1)
+        _emit_wave(
+            wave_id, receive_date, run_group, STREAM_COMBINED, 1,
+            wave_orders, "no_accumulate", per_order_rows, summary_rows,
+        )
+
+    # Everyone else: pack WHOLE runs across zones into <= cap waves.
+    rest = eligible[~is_subzero].sort_values(
+        ["receive_date", run_group_col, "ts_packed"])
+    for receive_date, group in rest.groupby(
+        "receive_date", sort=False, dropna=False
+    ):
+        # 1. one unit per run (FIFO within run); a run whose cube exceeds the
+        #    cap is pre-split into <= cap chunks.
+        units: list[dict] = []
+        for _run, rg in group.groupby(run_group_col, sort=False, dropna=False):
+            chunk: list[dict] = []
+            acc = 0.0
+            for row in rg.itertuples(index=False):
+                pf = _pf(row)
+                if chunk and acc + pf > combine_cap:
+                    units.append({"orders": chunk, "pf": acc})
+                    chunk = []
+                    acc = 0.0
+                chunk.append(_order_dict(row))
+                acc += pf
+            if chunk:
+                units.append({"orders": chunk, "pf": acc})
+
+        # 2. next-fit pack units (largest run first) into <= cap waves. A wave
+        #    closes (releases) when the next run won't fit; the last still-open
+        #    wave is the remainder.
+        units.sort(key=lambda u: -u["pf"])
+        closed: list[dict] = []
+        cur: dict | None = None
+        for u in units:
+            if cur is None:
+                cur = {"orders": list(u["orders"]), "pf": u["pf"]}
+            elif cur["pf"] + u["pf"] <= combine_cap + 1e-9:
+                cur["orders"].extend(u["orders"])
+                cur["pf"] += u["pf"]
+            else:
+                closed.append(cur)
+                cur = {"orders": list(u["orders"]), "pf": u["pf"]}
+
+        # 3. closed waves release; the trailing remainder holds (or flushes).
+        wave_idx = 1
+        for b in closed:
+            wave_id = _make_wave_id(
+                receive_date, MIXED_RUN, STREAM_COMBINED, wave_idx)
+            _emit_wave(
+                wave_id, receive_date, MIXED_RUN, STREAM_COMBINED, wave_idx,
+                b["orders"], "combined_pallet", per_order_rows, summary_rows,
+            )
+            wave_idx += 1
+        if cur is not None:
+            if hold_underfilled:
+                held_ids.extend(o["so_id"] for o in cur["orders"])
+            else:
+                wave_id = _make_wave_id(
+                    receive_date, MIXED_RUN, STREAM_COMBINED, wave_idx)
+                _emit_wave(
+                    wave_id, receive_date, MIXED_RUN, STREAM_COMBINED, wave_idx,
+                    cur["orders"], "cutoff_release", per_order_rows, summary_rows,
+                )

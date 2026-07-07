@@ -297,6 +297,7 @@ def generate_wave_pick_sheets(
     include_immediate_streams: bool = False,
     min_pallet_fraction: float | None = None,
     hold_underfilled: bool = False,
+    no_accumulate_runs: frozenset[str] | None = None,
 ) -> WaveGenerationResult:
     """Build wave pick sheets from a stream classification.
 
@@ -376,6 +377,8 @@ def generate_wave_pick_sheets(
         plan_kwargs["early_release_cartons"] = early_release_cartons
     if min_pallet_fraction is not None:
         plan_kwargs["min_pallet_fraction"] = min_pallet_fraction
+    if no_accumulate_runs is not None:
+        plan_kwargs["no_accumulate_runs"] = no_accumulate_runs
     plan_kwargs["include_immediate_streams"] = include_immediate_streams
     wave_plan = plan_waves(classification, **plan_kwargs)
 

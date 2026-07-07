@@ -20,6 +20,7 @@ DAY = sys.argv[1] if len(sys.argv) > 1 else "2026-06-17"
 FORAGE = "The Forage Company"
 POLLS = ["09:10", "10:10", "11:10", "12:10", "13:10"]
 MIN_PALLET = 0.81
+NO_ACCUM = {"SUB ZERO"}   # runs exempt from the hold — release every poll
 SP = Path("/tmp/claude-1000/-home-pop-os-wms-project-gocold-wms-gocold-wms-flow/"
           "f8092d68-58d0-43c7-8df5-4b442988700e/scratchpad")
 e = html.escape
@@ -57,6 +58,7 @@ for i, T in enumerate(poll_dt):
     final = i == len(poll_dt) - 1
     waves = []
     poll_pallet: dict[str, list] = {}
+    poll_subzero: dict[str, list] = {}
     for od in orders:
         if od["so_id"] in arrived:
             continue
@@ -65,11 +67,16 @@ for i, T in enumerate(poll_dt):
             arrived.add(od["so_id"])
             if od["stream"] == "1_pallet_pick":
                 poll_pallet.setdefault(od["run"], []).append(od)   # releases on its own
+            elif od["run"] in NO_ACCUM:
+                poll_subzero.setdefault(od["run"], []).append(od)  # never held
             else:
                 held.setdefault(od["run"], []).append(od)
     for run, pjs in poll_pallet.items():
         waves.append({"run": run, "n": len(pjs), "pallets": round(sum(x["pf"] for x in pjs), 2), "reason": "pallet"})
         released_at.setdefault(run, (POLLS[i], "pallet"))
+    for run, szs in poll_subzero.items():
+        waves.append({"run": run, "n": len(szs), "pallets": round(sum(x["pf"] for x in szs), 2), "reason": "subzero"})
+        released_at.setdefault(run, (POLLS[i], "subzero"))
     for run in list(held):
         pool = sorted(held[run], key=lambda x: (x["created"] is None, x["created"]))
         acc = 0.0; batch: list = []; keep: list = []
@@ -96,10 +103,12 @@ n_waves = sum(len(t["waves"]) for t in timeline)
 n_pallet = sum(1 for t in timeline for w in t["waves"] if w["reason"] == "pallet")
 n_filled = sum(1 for t in timeline for w in t["waves"] if w["reason"] == "filled")
 n_flushed = sum(1 for t in timeline for w in t["waves"] if w["reason"] == "flushed")
+n_subzero = sum(1 for t in timeline for w in t["waves"] if w["reason"] == "subzero")
 
 
 def wave_chip(w):
-    cls = {"filled": "filled", "flushed": "flushed", "pallet": "pallet"}[w["reason"]]
+    cls = {"filled": "filled", "flushed": "flushed", "pallet": "pallet",
+           "subzero": "subzero"}[w["reason"]]
     return (f'<span class="wv {cls}"><b>{e(w["run"])}</b>'
             f'<span class="wm">{w["n"]} order{"s" if w["n"]!=1 else ""} · {w["pallets"]:g} pallet{"s" if w["pallets"]>=2 else ""}</span></span>')
 
@@ -131,11 +140,11 @@ HTML = f"""<title>Poll-by-poll — {e(DAY)} — Go Cold</title>
 <style>
 :root{{--bg:#f4f7f9;--panel:#fff;--ink:#0f2740;--ink-2:#3f5a72;--dim:#7d93a6;--line:#e2e9f0;--line-2:#eef3f7;
 --navy:#003366;--accent:#0096cc;--good:#00a651;--good-bg:#e2f5ea;--flush:#c47f0a;--flush-bg:#fbf0dc;--pallet:#7a6ad6;--pallet-bg:#efecfb;
---hold:#0076a8;--hold-bg:#e6f2f9;--track:#e7eef4;
+--sub:#0a8a9f;--sub-bg:#e0f3f6;--hold:#0076a8;--hold-bg:#e6f2f9;--track:#e7eef4;
 --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#0a1622;--panel:#0f2033;--ink:#e6eef6;--ink-2:#a7bcce;--dim:#6f869a;--line:#1c3247;--line-2:#16283a;--navy:#7fc4e8;--accent:#39b6e6;--good:#3ad48b;--good-bg:#0e3626;--flush:#e6b45a;--flush-bg:#3a2e12;--pallet:#a99bf0;--pallet-bg:#241f3d;--hold:#5bb8e0;--hold-bg:#0e2a3d;--track:#16293a;}}}}
-:root[data-theme="light"]{{--bg:#f4f7f9;--panel:#fff;--ink:#0f2740;--ink-2:#3f5a72;--dim:#7d93a6;--line:#e2e9f0;--line-2:#eef3f7;--navy:#003366;--accent:#0096cc;--good:#00a651;--good-bg:#e2f5ea;--flush:#c47f0a;--flush-bg:#fbf0dc;--pallet:#7a6ad6;--pallet-bg:#efecfb;--hold:#0076a8;--hold-bg:#e6f2f9;--track:#e7eef4;}}
-:root[data-theme="dark"]{{--bg:#0a1622;--panel:#0f2033;--ink:#e6eef6;--ink-2:#a7bcce;--dim:#6f869a;--line:#1c3247;--line-2:#16283a;--navy:#7fc4e8;--accent:#39b6e6;--good:#3ad48b;--good-bg:#0e3626;--flush:#e6b45a;--flush-bg:#3a2e12;--pallet:#a99bf0;--pallet-bg:#241f3d;--hold:#5bb8e0;--hold-bg:#0e2a3d;--track:#16293a;}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#0a1622;--panel:#0f2033;--ink:#e6eef6;--ink-2:#a7bcce;--dim:#6f869a;--line:#1c3247;--line-2:#16283a;--navy:#7fc4e8;--accent:#39b6e6;--good:#3ad48b;--good-bg:#0e3626;--flush:#e6b45a;--flush-bg:#3a2e12;--pallet:#a99bf0;--pallet-bg:#241f3d;--sub:#4fc7d8;--sub-bg:#0c3138;--hold:#5bb8e0;--hold-bg:#0e2a3d;--track:#16293a;}}}}
+:root[data-theme="light"]{{--bg:#f4f7f9;--panel:#fff;--ink:#0f2740;--ink-2:#3f5a72;--dim:#7d93a6;--line:#e2e9f0;--line-2:#eef3f7;--navy:#003366;--accent:#0096cc;--good:#00a651;--good-bg:#e2f5ea;--flush:#c47f0a;--flush-bg:#fbf0dc;--pallet:#7a6ad6;--pallet-bg:#efecfb;--sub:#0a8a9f;--sub-bg:#e0f3f6;--hold:#0076a8;--hold-bg:#e6f2f9;--track:#e7eef4;}}
+:root[data-theme="dark"]{{--bg:#0a1622;--panel:#0f2033;--ink:#e6eef6;--ink-2:#a7bcce;--dim:#6f869a;--line:#1c3247;--line-2:#16283a;--navy:#7fc4e8;--accent:#39b6e6;--good:#3ad48b;--good-bg:#0e3626;--flush:#e6b45a;--flush-bg:#3a2e12;--pallet:#a99bf0;--pallet-bg:#241f3d;--sub:#4fc7d8;--sub-bg:#0c3138;--hold:#5bb8e0;--hold-bg:#0e2a3d;--track:#16293a;}}
 *{{box-sizing:border-box;}}
 body{{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line-height:1.5;-webkit-font-smoothing:antialiased;}}
 .wrap{{max-width:900px;margin:0 auto;padding:clamp(20px,4vw,48px) clamp(14px,4vw,28px) 72px;}}
@@ -160,6 +169,7 @@ h1{{font-size:clamp(24px,4vw,34px);margin:10px 0 6px;letter-spacing:-.02em;color
 .wv.filled{{background:var(--good-bg);border-color:var(--good);}} .wv.filled b{{color:var(--good);}}
 .wv.flushed{{background:var(--flush-bg);border-color:var(--flush);}} .wv.flushed b{{color:var(--flush);}}
 .wv.pallet{{background:var(--pallet-bg,#efecfb);border-color:var(--pallet,#7a6ad6);}} .wv.pallet b{{color:var(--pallet,#7a6ad6);}}
+.wv.subzero{{background:var(--sub-bg);border-color:var(--sub);}} .wv.subzero b{{color:var(--sub);}}
 .wm{{font-size:11px;color:var(--ink-2);font-variant-numeric:tabular-nums;}}
 .hd{{display:inline-flex;flex-direction:column;font-size:12.5px;padding:5px 10px;border-radius:9px;background:var(--hold-bg);min-width:120px;}}
 .hd b{{color:var(--hold);}} .hm{{font-size:11px;color:var(--ink-2);font-variant-numeric:tabular-nums;}}
@@ -174,11 +184,13 @@ footer b{{color:var(--ink-2);}}
   <h1>{e(dow)} — hour by hour</h1>
   <p class="lede">The wave engine polled at <b>09:10 → 13:10</b>. A run only releases a wave once its
   waiting orders add up to <b>0.81 of a pallet</b> of cube; anything short stays in
-  <b>awaiting pick &amp; pack</b> for the next poll. The <b>13:10</b> poll sweeps whatever's left.</p>
+  <b>awaiting pick &amp; pack</b> for the next poll. The <b>13:10</b> poll sweeps whatever's left.
+  <b>SubZero</b> is exempt — its orders release every poll, never held.</p>
   <div class="tot">
     <div><b>{n_orders}</b>orders</div>
     <div><b>{n_waves}</b>waves released</div>
     <div><b>{n_pallet}</b>pallet jobs (own)</div>
+    <div><b>{n_subzero}</b>SubZero (every poll)</div>
     <div><b>{n_filled}</b>filled 0.81 early</div>
     <div><b>{n_flushed}</b>swept at 13:10</div>
   </div>
@@ -186,7 +198,8 @@ footer b{{color:var(--ink-2);}}
     {"".join(poll_block(t) for t in timeline)}
   </div>
   <footer><b>Model.</b> A read-only replay: order arrival = its CartonCloud create time (Melbourne);
-  each run accumulates cube per <code>pallet_fraction</code> and releases at ≥ 0.81 pallet (pallet jobs release on their own at 0.51); the final 13:10
+  each run accumulates cube per <code>pallet_fraction</code> and releases at ≥ 0.81 pallet (pallet jobs release on their own at 0.31;
+  SubZero orders are exempt from the hold and release every poll); the final 13:10
   poll flushes the remainder. Grouping uses the same run aliases as the live engine (REG → SubZero, SURF COAST folded).</footer>
 </div>
 """

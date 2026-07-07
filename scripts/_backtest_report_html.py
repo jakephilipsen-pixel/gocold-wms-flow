@@ -260,7 +260,7 @@ footer ul {{ margin:10px 0 0; padding-left:18px; }} footer li {{ margin:4px 0; }
   <div class="verdict">
     <div class="v"><div class="n good">{tot_acc:.0f}%</div><div class="l">right run<br>({tot_correct} of {tot_orders}, 100% coverage)</div></div>
     <div class="v"><div class="n accent">{all_wrong}</div><div class="l">genuinely wrong runs<br>rest are label / transfer noise</div></div>
-    <div class="v"><div class="n">{n_pallet}</div><div class="l">pallet jobs<br>every one &ge; 0.51 pallet by size</div></div>
+    <div class="v"><div class="n">{n_pallet}</div><div class="l">pallet jobs<br>every one &ge; 0.31 pallet by size</div></div>
     <div class="v"><div class="n">8</div><div class="l">days &middot; 2 weeks<br>Tue&ndash;Fri, consistent</div></div>
   </div>
   <p class="note"><b>The 96% is conservative.</b> Reading the misses, most aren&rsquo;t wrong runs at all &mdash;
@@ -276,7 +276,7 @@ footer ul {{ margin:10px 0 0; padding-left:18px; }} footer li {{ margin:4px 0; }
     <ul>
       <li><b>No leakage.</b> Run model trained only on consignments up to 15 Jun; both test weeks are after that. Week 2 also tests the model holding up ~10 days stale &mdash; a realistic between-rebuild gap.</li>
       <li><b>Ground truth</b> = each delivery address&rsquo;s actual run over the fortnight it dispatched (the run is an address property). 100% of real orders scored; only stock adjustments excluded.</li>
-      <li><b>Forage-scoped, cube-only dims</b> from the CartonCloud product-master export. Pallet = cube &ge; 0.51 of a pallet (R2b &ldquo;uncertain-run &rarr; pallet&rdquo; removed 7 Jul so <b>size decides the pallet stream</b>, not run confidence).</li>
+      <li><b>Forage-scoped, cube-only dims</b> from the CartonCloud product-master export. Pallet = cube &ge; 0.31 of a pallet (R2b &ldquo;uncertain-run &rarr; pallet&rdquo; removed 7 Jul so <b>size decides the pallet stream</b>, not run confidence).</li>
       <li><b>habitual</b> tag = an address that regularly ships pallet-scale; note a couple of small orders to those addresses still ride a pallet on that rule.</li>
     </ul>
   </footer>

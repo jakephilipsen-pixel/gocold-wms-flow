@@ -103,8 +103,8 @@ def main() -> int:
         default=DEFAULT_PALLET_FRACTION_THRESHOLD,
         help=(
             "order-level pallet_fraction at or above which an order is "
-            "classified as Stream 1 (pick-to-pallet). Default 0.51 "
-            "(calibrated from real order history)."
+            "classified as Stream 1 (pick-to-pallet). Default 0.31 "
+            "(operator split-off threshold, 2026-07-07)."
         ),
     )
     p.add_argument(

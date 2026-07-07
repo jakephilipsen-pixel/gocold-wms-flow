@@ -25,6 +25,7 @@ from analysis import (
     DEFAULT_AWAITING_STATUS,
     DEFAULT_EARLY_RELEASE_CARTONS,
     DEFAULT_MIN_PALLET_FRACTION,
+    DEFAULT_NO_ACCUMULATE_RUNS,
     DEFAULT_FULL_PALLET_RATIO,
     DEFAULT_LINES_PER_HOUR,
     DEFAULT_PALLET_FRACTION_THRESHOLD,
@@ -77,6 +78,8 @@ class WaveRunSettings:
     # is False only on the final 13:10 poll (flush the remainder).
     min_pallet_fraction: float = DEFAULT_MIN_PALLET_FRACTION
     hold_underfilled: bool = True
+    # Runs exempt from the accumulation hold — release every poll, never held.
+    no_accumulate_runs: frozenset[str] = DEFAULT_NO_ACCUMULATE_RUNS
     run_group_col: str = "run_group"
     min_full_cartons: int = 1
     lines_per_hour: int = DEFAULT_LINES_PER_HOUR
@@ -628,6 +631,7 @@ def run_wave_generation(
             early_release_cartons=settings.early_release_cartons,
             min_pallet_fraction=settings.min_pallet_fraction,
             hold_underfilled=settings.hold_underfilled,
+            no_accumulate_runs=settings.no_accumulate_runs,
             include_immediate_streams=settings.include_pallet_sheets)
         emit("generate",
              f"{result.summary['n_waves']} waves, "
