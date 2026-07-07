@@ -68,7 +68,7 @@ class WaveRunSettings:
     """
     repo_root: Path
     status: str = DEFAULT_AWAITING_STATUS
-    customer_name: str | None = None
+    customer_name: str | None = "The Forage Company"   # exact — the only target (NOT "...Brands")
     pallet_fraction_threshold: float = DEFAULT_PALLET_FRACTION_THRESHOLD
     early_release_cartons: int = DEFAULT_EARLY_RELEASE_CARTONS
     run_group_col: str = "run_group"

@@ -1,5 +1,6 @@
-"""generate_wave_pick_sheets must produce sheets for the pallet stream when
-include_immediate_streams=True."""
+"""generate_wave_pick_sheets produces a sheet for the pallet stream. Pallet now
+accumulates by run (operator 2026-07-07), so a sheet appears with or without the
+include_immediate_streams flag."""
 from __future__ import annotations
 
 import pandas as pd
@@ -30,18 +31,13 @@ def test_pallet_stream_produces_a_sheet_when_immediate_enabled():
         "aisle": "AA", "bay": "01", "level": "01", "sublevel": "01",
     }])
 
-    # Without the flag: no pallet sheet.
-    off = generate_wave_pick_sheets(
-        classification, so_lines, sku_locations=sku_locations,
-        run_group_col="predicted_run")
-    assert off.summary["n_waves"] == 0
-
-    # With the flag: one pallet sheet for RUN-A.
-    on = generate_wave_pick_sheets(
-        classification, so_lines, sku_locations=sku_locations,
-        run_group_col="predicted_run", include_immediate_streams=True)
-    assert on.summary["n_waves"] == 1
-    sheet = on.sheets[0]
-    assert sheet.stream == STREAM_PALLET
-    assert sheet.run_group == "RUN-A"
-    assert sheet.total_cartons == 80
+    # Pallet accumulates by run now, so a sheet is produced either way.
+    for immediate in (False, True):
+        res = generate_wave_pick_sheets(
+            classification, so_lines, sku_locations=sku_locations,
+            run_group_col="predicted_run", include_immediate_streams=immediate)
+        assert res.summary["n_waves"] == 1
+        sheet = res.sheets[0]
+        assert sheet.stream == STREAM_PALLET
+        assert sheet.run_group == "RUN-A"
+        assert sheet.total_cartons == 80

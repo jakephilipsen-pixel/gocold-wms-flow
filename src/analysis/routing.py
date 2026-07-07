@@ -66,9 +66,13 @@ PALLET_USABLE_CUBE_MM3 = (
 # Retune with scripts/calibrate_pallet_cube.py; override per-run via the flag.
 DEFAULT_PALLET_FRACTION_THRESHOLD = 0.51
 
-# Default wave release rule - hold to 13:00 (Melbourne local time) and
-# release earlier if accumulated cartons reaches threshold.
-DEFAULT_WAVE_CUTOFF = dt_time(13, 0)
+# Default wave release rule - polled hourly 09:10..13:10 (Melbourne local),
+# releasing earlier if accumulated cartons reach the threshold; 13:10 is the
+# final cutoff that releases whatever is left (operator schedule 2026-07-07).
+DEFAULT_WAVE_CUTOFF = dt_time(13, 10)
+# Poll times the wave generator is triggered at (a fixed schedule, not a loop).
+WAVE_POLL_TIMES = (dt_time(9, 10), dt_time(10, 10), dt_time(11, 10),
+                   dt_time(12, 10), dt_time(13, 10))
 DEFAULT_EARLY_RELEASE_CARTONS = 30
 
 # Stream identifiers - used in output and downstream tooling.
@@ -719,15 +723,16 @@ def plan_waves(
 ) -> WavePlan:
     """Group wave-eligible orders into release waves.
 
-    Streams 2 + 3 (bypass / bench) accumulate FIFO by ts_packed within each
-    (received_date, run_group, stream) group; a wave releases when accumulated
-    cartons cross early_release_cartons, and leftovers form a final cutoff wave.
+    Bypass, bench AND pallet (streams 2/3/1) accumulate FIFO by ts_packed within
+    each (received_date, run_group, stream) group; a wave releases when
+    accumulated cartons cross early_release_cartons, and leftovers form a final
+    cutoff wave. Pallet jobs group by run and ride the poll schedule like the
+    rest (operator 2026-07-07) rather than being pulled out as standalone sheets.
 
-    When ``include_immediate_streams`` is True, streams 1 (pallet) + 0
-    (unclassified) also emit ONE wave per (received_date, run_group, stream)
-    with no accumulation (``release_reason="immediate"``) so the sheet
-    generator produces pick-to-pallet paperwork for them. When False (default),
-    they are excluded - preserving the historical streams-2/3-only behaviour.
+    When ``include_immediate_streams`` is True, stream 0 (unclassified /
+    missing-dims) emits ONE immediate side-sheet per (received_date, run_group)
+    so those SKUs get surfaced for measurement. When False (default) it's
+    excluded.
 
     run_group_col defaults to delivery_state; pass "predicted_run" to group by
     the dispatch-predicted delivery run.
@@ -763,8 +768,11 @@ def plan_waves(
     waves_summary_rows: list[dict] = []
     group_keys = ["receive_date", run_group_col, "stream"]
 
-    # --- streams 2 + 3: accumulate with early-release + cutoff ---
-    eligible = work[work["stream"].isin([STREAM_BYPASS, STREAM_BENCH])].copy()
+    # --- accumulate with early-release + cutoff ---
+    # Bypass, bench AND pallet all group by run and accumulate on the poll
+    # schedule (operator 2026-07-07: "any pallet jobs can go onto a grouped
+    # wave"). Only unclassified (missing dims) stays an immediate side sheet.
+    eligible = work[work["stream"].isin([STREAM_BYPASS, STREAM_BENCH, STREAM_PALLET])].copy()
     if not eligible.empty:
         eligible = eligible.sort_values(
             ["receive_date", run_group_col, "stream", "ts_packed"]
@@ -801,10 +809,10 @@ def plan_waves(
                     waves_per_order_rows, waves_summary_rows,
                 )
 
-    # --- streams 1 + 0: one immediate wave per (date, run, stream) ---
+    # --- stream 0 (unclassified / missing dims): one immediate side sheet ---
     if include_immediate_streams:
         immediate = work[
-            work["stream"].isin([STREAM_PALLET, STREAM_UNCLASSIFIED])
+            work["stream"].isin([STREAM_UNCLASSIFIED])
         ].copy()
         if not immediate.empty:
             immediate = immediate.sort_values(

@@ -97,8 +97,9 @@ def main() -> None:
     # 1. consignments (history-days) -> run-history records
     cutoff = (as_of - timedelta(days=args.history_days)).isoformat()
     print(f"pulling consignments since {cutoff}...")
-    records = [parse_consignment(c)
-               for c in search_consignments(client, run_sheet_date_from=cutoff)]
+    records = [r for r in (parse_consignment(c)
+               for c in search_consignments(client, run_sheet_date_from=cutoff))
+               if str(r.get("customer", "")).strip() == "The Forage Company"]
     print(f"  + {len(records)} consignments")
 
     # 2. dispatched orders (order-days) -> per-order metrics for the size profile
@@ -107,7 +108,7 @@ def main() -> None:
     flatten = _get_flatten_fn(REPO_ROOT)
     rows: list[dict] = []
     n_orders = 0
-    for order in search_outbound_orders(client, packed_from=packed_from):
+    for order in search_outbound_orders(client, packed_from=packed_from, customer_name="The Forage Company"):
         n_orders += 1
         rows.extend(flatten(order))
     so_hist = pd.DataFrame(rows)

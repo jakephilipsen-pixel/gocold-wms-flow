@@ -27,10 +27,17 @@ from analysis.cc_dims import load_cc_dims  # noqa: E402
 from analysis.routing import compute_order_metrics, load_consignee_rules  # noqa: E402
 from analysis.split_policy import classify as split_classify  # noqa: E402
 from dispatch.history import load_model  # noqa: E402
+from dispatch.run_alias import DEFAULT_ALIASES, canonicalise_run  # noqa: E402
 
 TRIAL_DAYS = ["2026-06-16", "2026-06-17", "2026-06-18", "2026-06-19"]
 STABLE_SHARE, STABLE_MIN_N, STALE_DAYS = 0.8, 3, 30
 BT = REPO / "data" / "backtest"
+FORAGE = "The Forage Company"   # exact — NOT "The Forage Company Brands" (separate co.)
+
+
+def canon_run(run: object) -> str:
+    """Fold run-label variants via config/run_aliases.toml (REG-*, SUB ZERO, SURF COAST)."""
+    return canonicalise_run(run, DEFAULT_ALIASES)
 
 
 def _akey_col(df: pd.DataFrame) -> pd.Series:
@@ -66,13 +73,13 @@ def main() -> None:
     gt_start, gt_end = min(trial_days), args.gt_end
     # --- inputs (all local / cached) --- Forage-scoped (the tooling's only target)
     orders = pd.read_parquet(BT / args.orders)
-    orders = orders[orders["customer_name"].fillna("").str.contains("Forage", case=False)].copy()
+    orders = orders[orders["customer_name"].fillna("").str.strip() == FORAGE].copy()
     # drop stock adjustments — they are not sale orders and never go on a run
     orders = orders[~orders["so_ref"].astype(str).str.contains("adjustment", case=False, na=False)]
     orders["_pday"] = pd.to_datetime(orders["ts_packed"], errors="coerce", utc=True).dt.strftime("%Y-%m-%d")
     cons = pd.read_parquet(BT / "consignments_from16.parquet")
     if "customer" in cons.columns:
-        cons = cons[cons["customer"].fillna("").str.contains("Forage", case=False)].copy()
+        cons = cons[cons["customer"].fillna("").str.strip() == FORAGE].copy()
     cons["_cday"] = cons["run_date"].astype(str).str[:10]
     cons["akey"] = _akey_col(cons.rename(columns={"suburb": "delivery_suburb", "state": "delivery_state",
                                                   "postcode": "delivery_postcode"}))
@@ -81,7 +88,8 @@ def main() -> None:
     # run per address, observed 16-30 Jun (orders packed 16-19 dispatch within days).
     # 100% coverage of real orders vs ~30% for same-packed-day.
     win = cons[cons["_cday"].between(gt_start, gt_end)
-               & (cons["run"].astype(str).str.len() > 0)]
+               & (cons["run"].astype(str).str.len() > 0)].copy()
+    win["run"] = win["run"].map(canon_run)
     addr2run = win.groupby("akey")["run"].agg(
         lambda s: s.mode().iat[0] if len(s.mode()) else None).to_dict()
     model = load_model(REPO / "data" / "dispatch" / "run_history.parquet")
@@ -92,7 +100,7 @@ def main() -> None:
     # habitually-large profile from the leak-free Feb–May extract
     feb_may = pd.read_parquet(REPO / "data" / "raw" / "so_lines_20260510_221318.parquet")
     if "customer_name" in feb_may.columns:
-        feb_may = feb_may[feb_may["customer_name"].fillna("").str.contains("Forage", case=False)].copy()
+        feb_may = feb_may[feb_may["customer_name"].fillna("").str.strip() == FORAGE].copy()
     hist_snap = wr._build_snapshot(feb_may, REPO / "data" / "raw")
     hist_per_order = compute_order_metrics(hist_snap, dims).per_order
     profile = build_address_size_profile(hist_per_order)
@@ -116,7 +124,7 @@ def main() -> None:
         po = metrics.per_order
         po["akey"] = _akey_col(po)
         preds = [predict_run(k, model, as_of) for k in po["akey"]]
-        po["predicted_run"] = [p[0] or "no_run" for p in preds]
+        po["predicted_run"] = [canon_run(p[0]) if p[0] else "no_run" for p in preds]
         po["confidence"] = [p[1] for p in preds]
         po["dispatch_flag"] = [p[2] for p in preds]
 

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import pandas as pd
 
+from dispatch.run_alias import DEFAULT_ALIASES, canonicalise_run
+
 from .routing import _DC_TOKENS, _normalise_consignee
 
 _UNUSABLE_RUNS = {"", "no_run", "no_plan", "none", "nan"}
@@ -31,7 +33,9 @@ def resolve_run_group(per_order: pd.DataFrame) -> pd.Series:
             continue
         run = str(getattr(row, "predicted_run", "") or "").strip()
         if run and run.lower() not in _UNUSABLE_RUNS:
-            values.append(run)
+            # fold run-label variants (REG-* -> SUB ZERO, SURF COAST day-variants)
+            # so orders that ship together also wave together
+            values.append(canonicalise_run(run, DEFAULT_ALIASES))
             continue
         state = str(getattr(row, "delivery_state", "") or "").strip() or "UNKNOWN"
         values.append(f"STATE:{state}")

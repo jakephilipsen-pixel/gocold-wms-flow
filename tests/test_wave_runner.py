@@ -61,7 +61,7 @@ def _write_dispatch_plan(dir_path, rows):
 def test_settings_defaults_pull_from_analysis_constants():
     s = WaveRunSettings(repo_root=Path("/tmp/repo"))
     assert s.status == "AWAITING_PICK_AND_PACK"
-    assert s.customer_name is None
+    assert s.customer_name == "The Forage Company"
     assert s.pallet_fraction_threshold == 0.51
     assert s.early_release_cartons == 30
     # Task 10: default grouping key switched from the dispatch-predicted run
