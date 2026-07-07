@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from wave_runner import (
+    ADDRESS_PROFILE_REL,
     ProgressEvent,
     RunResult,
     WaveRunSettings,
@@ -13,6 +15,34 @@ from wave_runner import (
 )
 
 _ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def _seed_address_profile():
+    """``run_wave_generation`` (Task 10 — split_policy wiring) now requires a
+    cached address profile via ``load_address_profile``, which clean-fails if
+    absent. These tests all point ``repo_root`` at the real repo root
+    (matching the existing convention for the dims/rules files it also
+    reads), so seed a small parquet there for the test and restore whatever
+    was there before — ``*.parquet`` is gitignored, so this never touches
+    version control either way.
+    """
+    path = _ROOT / ADDRESS_PROFILE_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    original = path.read_bytes() if path.exists() else None
+    pd.DataFrame({
+        "address_key": ["placeholder none none"],
+        "order_count": [0],
+        "median_pallet_fraction": [0.0],
+        "is_habitually_large": [False],
+    }).to_parquet(path)
+    try:
+        yield
+    finally:
+        if original is not None:
+            path.write_bytes(original)
+        else:
+            path.unlink(missing_ok=True)
 
 
 def _write_dispatch_plan(dir_path, rows):
@@ -34,11 +64,14 @@ def test_settings_defaults_pull_from_analysis_constants():
     assert s.customer_name is None
     assert s.pallet_fraction_threshold == 0.51
     assert s.early_release_cartons == 30
-    assert s.run_group_col == "predicted_run"
+    # Task 10: default grouping key switched from the dispatch-predicted run
+    # to split_policy's run_group (DC consolidation / run / state fallback).
+    assert s.run_group_col == "run_group"
     assert s.lines_per_hour == 60
     assert s.pallet_ratio == 0.9
     assert s.include_pallet_sheets is True
     assert s.dispatch_plan_dir is None
+    assert s.mlor_policy_path is None
 
 
 def test_progress_event_levels_default_info():
@@ -164,6 +197,17 @@ def fake_cc(monkeypatch):
              "location_id": "id-1", "qty": 5, "uom": "EA"},
         ],
     )
+    # config/mlor_policy.toml is empty (no company/address entries) in this
+    # repo, so no destination in these fixtures is ever MLOR-listed and
+    # get_soh_by_expiry should never be reached — guard that with a hard
+    # failure instead of silently trying to hit live CC if that assumption
+    # ever breaks.
+    def _unexpected_soh_by_expiry(client, **kw):
+        raise AssertionError(
+            "get_soh_by_expiry should not be called — no MLOR-listed "
+            "destination in these fixtures (config/mlor_policy.toml is empty)")
+    monkeypatch.setattr(
+        "wave_runner.get_soh_by_expiry", _unexpected_soh_by_expiry)
     return monkeypatch
 
 
@@ -236,9 +280,14 @@ def test_run_grouping_requires_a_dispatch_plan(tmp_path, fake_cc):
     )
     events: list[ProgressEvent] = []
     # predicted_run grouping but NO dispatch plan anywhere -> clean fail.
+    # run_group_col must be set explicitly here — Task 10 changed the
+    # WaveRunSettings default to "run_group" (split_policy's own grouping
+    # key, always populated), which no longer needs a dispatch plan to
+    # avoid this guard.
     settings = WaveRunSettings(
         repo_root=_ROOT, out_dir=tmp_path / "waves",
-        dispatch_plan_dir=tmp_path / "does-not-exist")
+        dispatch_plan_dir=tmp_path / "does-not-exist",
+        run_group_col="predicted_run")
     result = run_wave_generation(settings, events.append)
     assert result.status == "failed"
     assert any("dispatch plan" in e.message.lower()
@@ -264,42 +313,37 @@ def test_index_lists_skus_to_measure(tmp_path, fake_cc):
     assert "SOME-SKU" in index
 
 
-def test_carton_conversion_flows_through_to_picks_csv(tmp_path, fake_cc):
-    """E2E wiring guard for the each→carton split (step 7).
+def test_carton_split_is_a_noop_with_cube_only_cc_dims(tmp_path, fake_cc):
+    """Task 10 regression guard for the each->carton split (step 7).
 
-    Uses a real combo SKU (inner_pack_qty > 1) from the same dims file the
-    runner resolves, orders two full cartons of it, and stubs SOH with a
-    pick face AND a reserve. The run must emit the conversion event and
-    the written picks CSV must carry a CTN line routed to the reserve —
-    proving settings.min_full_cartons actually reaches split_lines and the
-    converted line survives sheet generation + CSV output.
+    Before Task 10, wave_runner's dims came from the capture-template
+    ``dims_*.xlsx`` file, which carries ``inner_pack_qty`` for combo SKUs —
+    a qty spanning full cartons would convert to a CTN pick line. Task 10
+    swaps the dims source to the CC product-master export
+    (``analysis.cc_dims.load_cc_dims``), which is STRICTLY CUBE-ONLY:
+    ``inner_pack_qty`` is always NaN (see analysis/cc_dims.py docstring).
+
+    This must not crash ``split_lines`` (Deliverable B) — it should just
+    leave every line as EA. Uses a real, active SKU from
+    data/dims/product-master.xlsx with a qty that *would* have converted
+    under the old capture-template dims, to prove the no-conversion
+    behaviour is really coming from the dims source and not from some
+    other guard.
     """
     import pandas as pd
-    from analysis import PICK_UOM_CARTON, load_dimensions
-    from wave_runner import _latest_file
+    from analysis import PICK_UOM_CARTON, PICK_UOM_EACH
 
-    dims = load_dimensions(_latest_file(_ROOT / "data" / "dims", "dims_*.xlsx"))
-    ipq_num = pd.to_numeric(dims["inner_pack_qty"], errors="coerce")
-    combo = dims[(ipq_num > 1) & (ipq_num.mod(1) == 0)
-                 & dims["measurement_complete"]]
-    assert not combo.empty, "dims file has no convertible combo SKUs"
-    sku = str(combo.iloc[0]["product_code"])
-    ipq = int(combo.iloc[0]["inner_pack_qty"])
-
-    orders = [_fake_order("SO-1", sku, qty=ipq * 2)]  # two full cartons
+    sku = "AE-BLA"  # real, active SKU in data/dims/product-master.xlsx
+    orders = [_fake_order("SO-1", sku, qty=48)]
     fake_cc.setattr(
         "wave_runner.search_outbound_orders",
         lambda client, **kw: iter(orders),
     )
-    # A pick face (AA-01-01) AND a reserve (AA-01-03) for the combo SKU —
-    # the CTN line must route to the reserve, not the pick face.
     fake_cc.setattr(
         "wave_runner.get_sku_locations",
         lambda client, **kw: [
             {"product_code": sku, "location_name": "AA-01-01",
-             "qty": 6, "uom_name": "Each"},
-            {"product_code": sku, "location_name": "AA-01-03",
-             "qty": 500, "uom_name": "Each"},
+             "qty": 100, "uom_name": "Each"},
         ],
     )
     events: list[ProgressEvent] = []
@@ -310,20 +354,81 @@ def test_carton_conversion_flows_through_to_picks_csv(tmp_path, fake_cc):
         dispatch_plan_dir=plan_dir, min_full_cartons=1)
     result = run_wave_generation(settings, events.append)
 
-    assert result.status == "success"
+    assert result.status == "success", [
+        e.message for e in events if e.level == "error"]
     conversions = [e for e in events if "carton-pick lines produced" in e.message]
-    assert conversions, "conversion emit missing — split wiring regressed"
-    assert "min_full_cartons=1" in conversions[0].message
+    assert not conversions, (
+        "no CTN conversion should occur — CC product-master dims carry no "
+        "inner_pack_qty")
 
     picks_csvs = list(result.out_dir.glob("*/*_picks.csv"))
     assert picks_csvs, "no picks CSVs written for the generated wave(s)"
     picks = pd.concat(
         [pd.read_csv(p) for p in picks_csvs], ignore_index=True)
-    ctn = picks[(picks["product_code"] == sku)
-                & (picks["pick_uom"] == PICK_UOM_CARTON)]
-    assert len(ctn) == 1, f"expected one CTN pick line for {sku}, got:\n{picks}"
-    assert ctn.iloc[0]["location"] == "AA-01-03"  # reserve, not pick face
-    assert int(ctn.iloc[0]["qty_cartons"]) == 2
+    rows = picks[picks["product_code"] == sku]
+    assert not rows.empty, f"expected pick line(s) for {sku}, got:\n{picks}"
+    assert (rows["pick_uom"] == PICK_UOM_EACH).all()
+    assert PICK_UOM_CARTON not in rows["pick_uom"].unique()
+
+
+def test_cube_only_dims_classify_to_bypass_with_run_group(
+        tmp_path, fake_cc, monkeypatch):
+    """Task 10 keystone: split_policy wiring end-to-end.
+
+    Cube-only CC dims have ``pickbench=None`` for every SKU (no pickbench
+    flag on the product-master export); wave_runner fills that to False
+    (operator decision 2026-07-07: no pickbench dim -> treat as
+    direct-to-pallet). Confirms the order lands in STREAM_BYPASS
+    (``2_wave_bypass``) rather than being swallowed by
+    ``0_unclassified``, and that ``classification.per_order`` (produced
+    by ``analysis.split_policy.classify``) carries the new ``run_group``
+    column.
+    """
+    import wave_runner as wr
+
+    sku = "AE-BLA"  # real, active SKU in data/dims/product-master.xlsx
+    orders = [_fake_order("SO-1", sku, qty=2)]
+    fake_cc.setattr(
+        "wave_runner.search_outbound_orders",
+        lambda client, **kw: iter(orders),
+    )
+    fake_cc.setattr(
+        "wave_runner.get_sku_locations",
+        lambda client, **kw: [
+            {"product_code": sku, "location_name": "AA-01-01",
+             "qty": 5, "uom_name": "Each"},
+        ],
+    )
+
+    captured = {}
+    real_classify = wr.split_classify
+
+    def spy(*args, **kwargs):
+        out = real_classify(*args, **kwargs)
+        captured["classification"] = out
+        return out
+
+    monkeypatch.setattr("wave_runner.split_classify", spy)
+
+    events: list[ProgressEvent] = []
+    # A "stable" dispatch flag so R2b (untrustworthy-run -> pallet) doesn't
+    # mask the pickbench-driven rule (R7) this test is targeting — an
+    # order absent from a real dispatch plan gets flagged "no_run" (which
+    # IS in FLAGGED_DISPATCH) and would force STREAM_PALLET regardless.
+    plan_dir = tmp_path / "dispatch"
+    _write_dispatch_plan(plan_dir, [("id-SO-1", "RUN-A", "stable")])
+    settings = WaveRunSettings(
+        repo_root=_ROOT, out_dir=tmp_path / "waves",
+        dispatch_plan_dir=plan_dir)
+    result = run_wave_generation(settings, events.append)
+
+    assert result.status == "success", [
+        e.message for e in events if e.level == "error"]
+    classification = captured["classification"]
+    assert "run_group" in classification.per_order.columns
+    counts = classification.counts_by_stream
+    assert counts.get("2_wave_bypass", 0) >= 1
+    assert counts.get("0_unclassified", 0) == 0
 
 
 def test_cli_main_builds_settings_and_runs(tmp_path, monkeypatch):

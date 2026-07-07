@@ -30,25 +30,28 @@ from analysis import (
     PICK_UOM_CARTON,
     apply_tags,
     attach_dispatch_runs,
-    classify_streams,
     compute_order_metrics,
     compute_velocity,
     find_latest_dispatch_plan,
     generate_wave_pick_sheets,
     load_consignee_rules,
-    load_dimensions,
     load_dispatch_link,
     load_latest,
     run_full_pallet_analysis,
     split_lines,
 )
+from analysis.address_profile import order_address_key
+from analysis.cc_dims import load_cc_dims
 from analysis.loaders import Snapshot
+from analysis.mlor import load_mlor_policy, required_days
+from analysis.split_policy import classify as split_classify
 from cc_client import (
     CartonCloudClient,
     CartonCloudError,
     get_sku_locations,
     search_outbound_orders,
 )
+from cc_client.queries import get_soh_by_expiry
 from locations.cc_loader import load_cc_locations
 from locations.grammar import parse_location_name
 from output import generate_wave_pdf, write_wave_csvs
@@ -68,7 +71,7 @@ class WaveRunSettings:
     customer_name: str | None = None
     pallet_fraction_threshold: float = DEFAULT_PALLET_FRACTION_THRESHOLD
     early_release_cartons: int = DEFAULT_EARLY_RELEASE_CARTONS
-    run_group_col: str = "predicted_run"
+    run_group_col: str = "run_group"
     min_full_cartons: int = 1
     lines_per_hour: int = DEFAULT_LINES_PER_HOUR
     pallet_ratio: float = DEFAULT_FULL_PALLET_RATIO
@@ -80,6 +83,7 @@ class WaveRunSettings:
     out_dir: Path | None = None
     dispatch_plan_dir: Path | None = None
     include_pallet_sheets: bool = True
+    mlor_policy_path: Path | None = None
 
 
 @dataclass
@@ -487,14 +491,16 @@ def run_wave_generation(
         snap = _build_snapshot(so_lines, raw_dir)
         emit("snapshot", "snapshot built (live SO + latest PO/products)", level="ok")
 
-        # 3. dims
-        dim_path = settings.dims_path or _latest_file(
-            repo_root / "data" / "dims", "dims_*.xlsx")
-        if not dim_path or not dim_path.exists():
-            raise FileNotFoundError("no dim file in data/dims/")
-        dims = load_dimensions(dim_path)
+        # 3. dims (from the CC product-master export; cube-only)
+        dims_path = settings.dims_path or (
+            repo_root / "data" / "dims" / "product-master.xlsx")
+        dims = load_cc_dims(dims_path)
+        # Cube-only CC dims carry no pickbench flag. Operator decision 2026-07-07:
+        # treat a SKU with no pickbench as direct-to-pallet (-> wave bypass), so
+        # orders classify to bypass instead of all landing in unclassified.
+        dims["pickbench"] = dims["pickbench"].fillna(False)
         emit("dims", f"dims {int(dims['measurement_complete'].sum())}/"
-                     f"{len(dims)} SKUs measured", level="ok")
+                     f"{len(dims)} SKUs measured (CC product-master)", level="ok")
 
         # 4. routing
         rules_path = settings.rules_path or _latest_file(
@@ -526,13 +532,51 @@ def run_wave_generation(
         emit("route", f"{metrics.n_orders:,} orders "
                       f"({metrics.n_orders_with_dims} full dim coverage)", level="ok")
 
-        # 5. classify
-        classification = classify_streams(
+        # so_id/product_code + customer_id lookups needed both for the MLOR
+        # SOH-by-expiry pull (step 5, only when a listed destination is
+        # present) and the SOH-by-location pull (step 6) — computed once
+        # here since they only read so_lines (no CC call).
+        codes = sorted({c for c in so_lines["product_code"].dropna().unique()})
+        soh_customer_id = (so_lines.iloc[0]["customer_id"]
+                           if "customer_id" in so_lines.columns and len(so_lines)
+                           else None)
+        if not soh_customer_id:
+            raise CartonCloudError(
+                "cannot resolve customer_id for SOH pull — no live stock "
+                "locations available; refusing to wave from stale data")
+
+        # 5. split policy: streams + run_group + advisory flags
+        profile = load_address_profile(repo_root)
+        age = address_profile_age_days(repo_root)
+        emit("classify",
+             f"address profile loaded (rebuilt {age:.0f} days ago)" if age is not None
+             else "address profile loaded", level="ok")
+
+        mlor_policy_path = settings.mlor_policy_path or (repo_root / "config" / "mlor_policy.toml")
+        mlor_policy = load_mlor_policy(mlor_policy_path)
+
+        po = metrics.per_order
+        listed = any(
+            required_days(
+                mlor_policy,
+                delivery_company_norm=str(getattr(r, "delivery_company_norm", "") or ""),
+                address_key=order_address_key(r.delivery_suburb, r.delivery_state, r.delivery_postcode),
+            ) is not None
+            for r in po.itertuples(index=False)
+        )
+        soh_by_expiry = pd.DataFrame(columns=["product_code", "expiry_date", "qty"])
+        if listed:
+            emit("classify", "MLOR-listed destination present — pulling SOH-by-expiry")
+            soh_by_expiry = pd.DataFrame(
+                get_soh_by_expiry(client, customer_id=soh_customer_id, product_codes=codes))
+
+        classification = split_classify(
             metrics, rules,
-            pallet_fraction_threshold=settings.pallet_fraction_threshold)
+            pallet_fraction_threshold=settings.pallet_fraction_threshold,
+            address_profile=profile, so_lines=snap.so_lines,
+            soh_by_expiry=soh_by_expiry, mlor_policy=mlor_policy)
         emit("classify", "streams classified: " + ", ".join(
-            f"{k}={int(v)}" for k, v in classification.counts_by_stream.items()),
-            level="ok")
+            f"{k}={int(v)}" for k, v in classification.counts_by_stream.items()), level="ok")
 
         # 6. live SKU -> location from stock-on-hand (mandatory, fresh).
         # Location roles come from the CC locations export when present
@@ -546,14 +590,6 @@ def run_wave_generation(
             emit("locations", "no CC locations export — using grammar-only "
                               "roles")
         emit("locations", "pulling live stock-on-hand for SKU locations…")
-        codes = sorted({c for c in so_lines["product_code"].dropna().unique()})
-        soh_customer_id = (so_lines.iloc[0]["customer_id"]
-                           if "customer_id" in so_lines.columns and len(so_lines)
-                           else None)
-        if not soh_customer_id:
-            raise CartonCloudError(
-                "cannot resolve customer_id for SOH pull — no live stock "
-                "locations available; refusing to wave from stale data")
         items = get_sku_locations(
             client, customer_id=soh_customer_id, product_codes=codes)
         sku_locations = build_sku_location_candidates(
