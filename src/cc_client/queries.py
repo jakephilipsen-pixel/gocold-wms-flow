@@ -426,6 +426,8 @@ def get_soh_by_expiry(
             expiry = expiry.get("date") or expiry.get("value")
         measures = item.get("measures") or item.get("quantity") or {}
         qty = measures.get("quantity") if isinstance(measures, dict) else measures
+        if not expiry or qty is None:
+            continue
         out.append({"product_code": product_code,
                     "expiry_date": expiry, "qty": qty})
     log.info("get_soh_by_expiry: %d batch rows across %d SKUs",

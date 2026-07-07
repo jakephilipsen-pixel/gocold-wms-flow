@@ -42,3 +42,23 @@ def test_product_codes_filter(monkeypatch):
     rows = get_soh_by_expiry(_FakeClient(), customer_id="c1",
                              product_codes=["FP-A"])
     assert {r["product_code"] for r in rows} == {"FP-A"}
+
+
+def test_rows_missing_expiry_or_qty_are_skipped(monkeypatch):
+    items = [
+        # Valid row: should be included
+        {"product": {"code": "FP-A"}, "properties": {"expiryDate": "2026-12-01"},
+         "measures": {"quantity": 10}},
+        # Missing expiryDate: should be skipped
+        {"product": {"code": "FP-B"}, "properties": {}, "measures": {"quantity": 5}},
+        # Empty measures (qty is None): should be skipped
+        {"product": {"code": "FP-C"}, "properties": {"expiryDate": "2026-12-01"},
+         "measures": {}},
+    ]
+    monkeypatch.setattr("cc_client.queries.get_stock_on_hand",
+                        lambda *a, **k: items)
+    rows = get_soh_by_expiry(_FakeClient(), customer_id="c1")
+    assert len(rows) == 1
+    assert rows[0]["product_code"] == "FP-A"
+    assert rows[0]["expiry_date"] == "2026-12-01"
+    assert rows[0]["qty"] == 10
