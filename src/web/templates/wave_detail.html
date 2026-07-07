@@ -47,9 +47,9 @@
     {% for o in wave.orders %}
     <tr>
       <td>{{ o.so_ref }}</td>
-      <td>{{ o.customer }}</td>
-      <td>{{ o.suburb }}</td>
-      <td>{{ o.state }}</td>
+      <td>{{ o.customer_name }}</td>
+      <td>{{ o.delivery_suburb }}</td>
+      <td>{{ o.delivery_state }}</td>
       <td>{{ o.run_group }}</td>
       <td>{{ o.cartons }}</td>
       <td>{{ o.lines }}</td>

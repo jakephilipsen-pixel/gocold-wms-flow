@@ -157,7 +157,9 @@ def test_picks_csv_carries_carton_columns(tmp_path: Path) -> None:
 
 
 def test_orders_rows_maps_mlor_and_large_badges():
-    """_orders_rows maps the split-policy columns to CSV-friendly badges."""
+    """_orders_rows maps the split-policy columns to CSV-friendly badges,
+    and keeps the ORIGINAL base identity column names (customer_name,
+    delivery_suburb, delivery_state) so old runs on disk stay readable."""
     orders = pd.DataFrame([{
         "so_ref": "R1", "customer_name": "Acme", "delivery_suburb": "Laverton",
         "delivery_state": "VIC", "cartons": 3, "lines": 4,
@@ -166,6 +168,9 @@ def test_orders_rows_maps_mlor_and_large_badges():
     }])
     rows = _orders_rows(orders)
 
+    assert rows[0]["customer_name"] == "Acme"
+    assert rows[0]["delivery_suburb"] == "Laverton"
+    assert rows[0]["delivery_state"] == "VIC"
     assert rows[0]["mlor_risk"] == "yes"
     assert rows[0]["run_group"] == "WOOLWORTHS DC"
     assert rows[0]["habitually_large"] == ""

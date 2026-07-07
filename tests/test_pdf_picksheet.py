@@ -7,7 +7,7 @@ import pandas as pd
 
 from analysis.wave_picks import WavePickSheet
 from analysis.routing import STREAM_BENCH
-from output.pdf_picksheet import generate_wave_pdf
+from output.pdf_picksheet import _order_badges_html, generate_wave_pdf
 
 
 def _pdf_text(path) -> bytes:
@@ -144,3 +144,33 @@ def test_csv_roundtripped_nan_flags_render_no_markers(tmp_path):
     text = _pdf_text(out)
     assert b"NO RESERVE" not in text
     assert b"CHECK QTY" not in text
+
+
+def _order_row(**overrides):
+    """Build a single itertuples-style row, matching how
+    ``_orders_table`` calls ``_order_badges_html`` (one row of
+    ``sheet.orders.itertuples(index=False)``)."""
+    df = pd.DataFrame([overrides])
+    return next(df.itertuples(index=False))
+
+
+def test_order_badges_html_renders_mlor_and_run_group_not_large():
+    """MLOR + run_group render; LARGE does not when is_habitually_large is False."""
+    row = _order_row(
+        mlor_flag=True, mlor_best_life_days=13, is_habitually_large=False,
+        run_group="WOOLWORTHS DC",
+    )
+    html = _order_badges_html(row)
+
+    assert "MLOR 13d" in html
+    assert "LARGE" not in html
+    assert "WOOLWORTHS DC" in html
+
+
+def test_order_badges_html_empty_for_legacy_row():
+    """A legacy row with no split-policy columns at all returns "" and
+    does not raise (older WavePickSheet frames predate these columns)."""
+    row = _order_row(so_ref="SO-1")
+    html = _order_badges_html(row)
+
+    assert html == ""

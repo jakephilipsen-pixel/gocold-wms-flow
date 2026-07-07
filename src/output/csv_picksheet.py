@@ -7,7 +7,7 @@ Two files per wave:
       contributing SO refs. Useful for the bench team to scan-confirm.
 
   ``<wave_id>_orders.csv``
-      One row per order in the wave — so_ref, customer, destination,
+      One row per order in the wave — so_ref, customer_name, destination,
       run_group, plus the split-policy advisory badges (habitually_large,
       mlor_risk, mlor_best_life_days). This is what the operator pastes
       into CC's wave creation flow; the web console also reads it back
@@ -31,11 +31,22 @@ log = logging.getLogger(__name__)
 
 # Column order written to <wave_id>_orders.csv (and, by extension, the keys
 # the web console reads back off that CSV for the wave/run detail pages).
+#
+# Base identity columns keep their ORIGINAL (pre-Task-11) names — customer_name,
+# delivery_company, delivery_suburb, delivery_state, delivery_postcode — so a
+# new CSV is a backward-compatible superset of the old one: historical runs on
+# disk (data/processed/waves/<old>/*_orders.csv) were written under these
+# names, and the wave/run detail templates read them back verbatim. Renaming
+# them would blank Customer/Suburb/State for every historical run in the
+# console. The split-policy columns (run_group, habitually_large, mlor_risk,
+# mlor_best_life_days) are new and additive.
 _ORDERS_CSV_COLS = [
     "so_ref",
-    "customer",
-    "suburb",
-    "state",
+    "customer_name",
+    "delivery_company",
+    "delivery_suburb",
+    "delivery_state",
+    "delivery_postcode",
     "run_group",
     "cartons",
     "lines",
@@ -74,9 +85,11 @@ def _orders_rows(orders: pd.DataFrame) -> list[dict]:
     for r in orders.itertuples(index=False):
         out.append({
             "so_ref": getattr(r, "so_ref", ""),
-            "customer": getattr(r, "customer_name", ""),
-            "suburb": getattr(r, "delivery_suburb", ""),
-            "state": getattr(r, "delivery_state", ""),
+            "customer_name": getattr(r, "customer_name", ""),
+            "delivery_company": getattr(r, "delivery_company", ""),
+            "delivery_suburb": getattr(r, "delivery_suburb", ""),
+            "delivery_state": getattr(r, "delivery_state", ""),
+            "delivery_postcode": getattr(r, "delivery_postcode", ""),
             "run_group": getattr(r, "run_group", ""),
             "cartons": getattr(r, "cartons", ""),
             "lines": getattr(r, "lines", ""),
