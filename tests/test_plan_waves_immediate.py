@@ -57,12 +57,15 @@ def test_final_cutoff_poll_flushes_underfilled():
     assert plan.held_order_ids == []
 
 
-def test_pallet_job_over_a_pallet_releases_on_its_own():
-    c = _classification([_order("big", STREAM_PALLET, 5.0)])
-    plan = plan_waves(c, run_group_col="predicted_run")
+def test_pallet_job_releases_on_its_own_and_is_never_held():
+    # A partial pallet job (0.6, below the 0.81 accumulate bar) still releases —
+    # pallet jobs are not subject to the undersized hold rule.
+    c = _classification([_order("pj", STREAM_PALLET, 0.6)])
+    plan = plan_waves(c, run_group_col="predicted_run", hold_underfilled=True)
     assert len(plan.per_wave) == 1
     assert plan.per_wave.iloc[0]["stream"] == STREAM_PALLET
-    assert plan.per_wave.iloc[0]["release_reason"] == "filled_pallet"
+    assert plan.per_wave.iloc[0]["release_reason"] == "pallet"
+    assert plan.held_order_ids == []
 
 
 def test_distinct_runs_do_not_merge():

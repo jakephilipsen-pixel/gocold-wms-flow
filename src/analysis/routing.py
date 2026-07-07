@@ -74,10 +74,11 @@ DEFAULT_WAVE_CUTOFF = dt_time(13, 10)
 WAVE_POLL_TIMES = (dt_time(9, 10), dt_time(10, 10), dt_time(11, 10),
                    dt_time(12, 10), dt_time(13, 10))
 DEFAULT_EARLY_RELEASE_CARTONS = 30
-# A run releases a wave once its accumulated orders reach this many pallets of
-# cube; a run under it is held in "awaiting pick and pack" for the next poll and
-# only released at the final (13:10) cutoff (operator rule 2026-07-07).
-DEFAULT_MIN_PALLET_FRACTION = 1.0
+# A run's UNDERSIZED wave orders release once they accumulate this many pallets
+# of cube; a run under it is held in "awaiting pick and pack" for the next poll
+# and only released at the final (13:10) cutoff. Pallet jobs release on their own
+# and are not subject to this (operator rule 2026-07-07).
+DEFAULT_MIN_PALLET_FRACTION = 0.81
 
 # Stream identifiers - used in output and downstream tooling.
 STREAM_PALLET = "1_pallet_pick"
@@ -730,11 +731,12 @@ def plan_waves(
 ) -> WavePlan:
     """Group wave-eligible orders into release waves.
 
-    Bypass, bench AND pallet (streams 2/3/1) accumulate FIFO by ts_packed within
-    each (received_date, run_group, stream) group; a wave releases when
-    accumulated cartons cross early_release_cartons, and leftovers form a final
-    cutoff wave. Pallet jobs group by run and ride the poll schedule like the
-    rest (operator 2026-07-07) rather than being pulled out as standalone sheets.
+    Undersized bypass/bench orders accumulate FIFO by ts_packed within each
+    (received_date, run_group) group and release a wave once their cube reaches
+    min_pallet_fraction (0.81) pallets; a run still under that is HELD for the
+    next poll (hold_underfilled) and flushed only at the final 13:10 cutoff.
+    Pallet jobs (>= the pallet threshold) release on their own, grouped by run —
+    they never wait (operator 2026-07-07).
 
     When ``include_immediate_streams`` is True, stream 0 (unclassified /
     missing-dims) emits ONE immediate side-sheet per (received_date, run_group)
@@ -775,15 +777,14 @@ def plan_waves(
     waves_summary_rows: list[dict] = []
     group_keys = ["receive_date", run_group_col, "stream"]
 
-    # --- accumulate by run, release at >= min_pallet_fraction pallets of cube ---
-    # Bypass, bench AND pallet group by run and accumulate on the poll schedule
-    # (operator 2026-07-07: "any pallet jobs can go onto a grouped wave"). A run
-    # releases a wave once its accumulated cube reaches min_pallet_fraction
-    # pallets; a run still under that is HELD in awaiting-pick-and-pack for the
-    # next poll (hold_underfilled) and only released at the final 13:10 cutoff.
-    # Only unclassified (missing dims) stays an immediate side sheet.
+    # --- undersized (bypass/bench) accumulate by run; release at >= min_pallet_fraction ---
+    # Operator rule 2026-07-07: a run's UNDERSIZED wave orders accumulate cube
+    # and release once they reach min_pallet_fraction (0.81) pallets; a run still
+    # under that is HELD in awaiting-pick-and-pack for the next poll
+    # (hold_underfilled) and only released at the final 13:10 cutoff. Pallet jobs
+    # do NOT wait — they release on their own (see the pallet block below).
     held_ids: list = []
-    eligible = work[work["stream"].isin([STREAM_BYPASS, STREAM_BENCH, STREAM_PALLET])].copy()
+    eligible = work[work["stream"].isin([STREAM_BYPASS, STREAM_BENCH])].copy()
     if not eligible.empty:
         eligible = eligible.sort_values(
             ["receive_date", run_group_col, "stream", "ts_packed"]
@@ -825,6 +826,29 @@ def plan_waves(
                         wave_orders, "cutoff_release",
                         waves_per_order_rows, waves_summary_rows,
                     )
+
+    # --- pallet jobs: release on their own, grouped by run (never held) ---
+    # A pallet-classified order (>= the pallet threshold, ~0.51 pallet) is a
+    # pallet, so it ships without waiting to top up to a full pallet — one wave
+    # per (date, run) holding that run's pallet jobs (operator 2026-07-07).
+    pallet = work[work["stream"] == STREAM_PALLET].copy()
+    if not pallet.empty:
+        pallet = pallet.sort_values(
+            ["receive_date", run_group_col, "stream", "ts_packed"]
+        ).reset_index(drop=True)
+        for keys, group in pallet.groupby(group_keys, sort=False, dropna=False):
+            receive_date, run_group, stream = keys
+            wave_orders = [{
+                "so_id": row.so_id,
+                "cartons": float(row.total_cartons),
+                "ts_packed": row.ts_packed,
+            } for row in group.itertuples(index=False)]
+            wave_id = _make_wave_id(receive_date, run_group, stream, 1)
+            _emit_wave(
+                wave_id, receive_date, run_group, stream, 1,
+                wave_orders, "pallet",
+                waves_per_order_rows, waves_summary_rows,
+            )
 
     # --- stream 0 (unclassified / missing dims): one immediate side sheet ---
     if include_immediate_streams:
