@@ -15,7 +15,7 @@ from fastapi.templating import Jinja2Templates
 
 from wave_runner import WaveRunSettings, _load_dotenv
 from . import runs as runs_mod
-from .jobs import JobManager
+from .jobs import HistoryJobManager, JobManager
 
 _HERE = Path(__file__).resolve().parent
 
@@ -29,15 +29,35 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="static")
     templates = Jinja2Templates(directory=str(_HERE / "templates"))
     manager = JobManager()
+    history_manager = HistoryJobManager(repo_root)
     app.state.repo_root = repo_root
     app.state.waves_base = waves_base
     app.state.manager = manager
+    app.state.history_manager = history_manager
     app.state.templates = templates
 
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request):
         return templates.TemplateResponse(request, "index.html", {
             "runs": runs_mod.list_runs(waves_base),
+            "history_job": history_manager.latest(),
+        })
+
+    @app.post("/history/rebuild", response_class=HTMLResponse)
+    def rebuild_history(request: Request):
+        try:
+            history_manager.start()
+            history_message = (
+                "History rebuild started — pulling 6 months of "
+                "consignments + orders from CartonCloud (read-only). "
+                "This can take several minutes; refresh to see the result."
+            )
+        except HistoryJobManager.RunInProgressError:
+            history_message = "A history rebuild is already in progress."
+        return templates.TemplateResponse(request, "index.html", {
+            "runs": runs_mod.list_runs(waves_base),
+            "history_job": history_manager.latest(),
+            "history_message": history_message,
         })
 
     @app.post("/runs", response_class=HTMLResponse)
@@ -47,7 +67,7 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
         customer_name: str = Form(""),
         pallet_fraction_threshold: float = Form(0.51),
         early_release_cartons: int = Form(30),
-        run_group_col: str = Form("predicted_run"),
+        run_group_col: str = Form("run_group"),
         min_full_cartons: int = Form(1),
     ):
         settings = WaveRunSettings(

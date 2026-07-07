@@ -13,7 +13,7 @@
 <section class="card mb">
   <table class="tbl">
     <tr><th>Wave</th><th>Stream</th><th>Run group</th><th>Orders</th><th>Lines</th>
-        <th>Cartons</th><th>Walk</th><th>Files</th></tr>
+        <th>Cartons</th><th>Walk</th><th>Flags</th><th>Files</th></tr>
     {% set stream_pills = {
         "1_pallet_pick": "pallet", "2_wave_bypass": "bypass",
         "3_wave_bench": "bench", "0_unclassified": "unclassified"} %}
@@ -24,6 +24,10 @@
       <td><span class="pill {{ kind }}">{{ kind }}</span></td>
       <td>{{ w.run_group }}</td><td>{{ w.n_orders }}</td><td>{{ w.total_lines }}</td>
       <td>{{ w.total_cartons }}</td><td>{{ w.estimated_walk_m }} m</td>
+      <td>
+        {% if w.n_mlor_risk %}<span class="pill warn">MLOR {{ w.n_mlor_risk }}</span>{% endif %}
+        {% if w.n_habitually_large %}<span class="pill bypass">LARGE {{ w.n_habitually_large }}</span>{% endif %}
+      </td>
       <td>
         <a href="/runs/{{ run.run_id }}/files/{{ w.wave_id }}/{{ w.wave_id }}_picksheet.pdf">PDF</a> ·
         <a href="/runs/{{ run.run_id }}/files/{{ w.wave_id }}/{{ w.wave_id }}_picks.csv">picks</a> ·

@@ -7,8 +7,11 @@ Two files per wave:
       contributing SO refs. Useful for the bench team to scan-confirm.
 
   ``<wave_id>_orders.csv``
-      One row per order in the wave — so_ref, customer, destination.
-      This is what the operator pastes into CC's wave creation flow.
+      One row per order in the wave — so_ref, customer, destination,
+      run_group, plus the split-policy advisory badges (habitually_large,
+      mlor_risk, mlor_best_life_days). This is what the operator pastes
+      into CC's wave creation flow; the web console also reads it back
+      verbatim for the wave/run detail pages.
 
 The CSVs intentionally mirror the columns visible on the PDF so any
 discrepancy is obvious. Numeric columns are integers (no floats) to
@@ -20,9 +23,26 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+import pandas as pd
+
 from analysis.wave_picks import WavePickSheet
 
 log = logging.getLogger(__name__)
+
+# Column order written to <wave_id>_orders.csv (and, by extension, the keys
+# the web console reads back off that CSV for the wave/run detail pages).
+_ORDERS_CSV_COLS = [
+    "so_ref",
+    "customer",
+    "suburb",
+    "state",
+    "run_group",
+    "cartons",
+    "lines",
+    "habitually_large",
+    "mlor_risk",
+    "mlor_best_life_days",
+]
 
 
 @dataclass
@@ -30,6 +50,43 @@ class WaveCsvPaths:
     """The two CSV paths written for a single wave."""
     picks: Path
     orders: Path
+
+
+def _truthy(value: object) -> bool:
+    """NA-safe truthiness for boolean-ish columns (mirrors
+    ``pdf_picksheet._flag``) — a CSV round-trip or an unset split-policy
+    column can leave float NaN sitting where a bool is expected, and
+    ``bool(nan)`` is True, which would falsely badge every order."""
+    return bool(pd.notna(value) and value)
+
+
+def _orders_rows(orders: pd.DataFrame) -> list[dict]:
+    """Map the wave's order frame to CSV row dicts, incl. split-policy badges.
+
+    Pure and defensive: this is the single seam deciding what the orders
+    CSV — and, by extension, the web console, which reads that CSV back
+    verbatim (see ``web.runs.get_wave``) — shows for each order. Columns
+    absent from ``orders`` (older callers, or a ``WavePickSheet`` built
+    before Task 11 threaded split_policy's columns through) read as their
+    default rather than raising ``KeyError``.
+    """
+    out: list[dict] = []
+    for r in orders.itertuples(index=False):
+        out.append({
+            "so_ref": getattr(r, "so_ref", ""),
+            "customer": getattr(r, "customer_name", ""),
+            "suburb": getattr(r, "delivery_suburb", ""),
+            "state": getattr(r, "delivery_state", ""),
+            "run_group": getattr(r, "run_group", ""),
+            "cartons": getattr(r, "cartons", ""),
+            "lines": getattr(r, "lines", ""),
+            "habitually_large": (
+                "yes" if _truthy(getattr(r, "is_habitually_large", False)) else ""
+            ),
+            "mlor_risk": "yes" if _truthy(getattr(r, "mlor_flag", False)) else "",
+            "mlor_best_life_days": getattr(r, "mlor_best_life_days", ""),
+        })
+    return out
 
 
 def write_wave_csvs(sheet: WavePickSheet, out_dir: Path) -> WaveCsvPaths:
@@ -61,18 +118,10 @@ def write_wave_csvs(sheet: WavePickSheet, out_dir: Path) -> WaveCsvPaths:
     picks_view = sheet.pick_lines.reindex(columns=picks_cols)
     picks_view.to_csv(picks_path, index=False)
 
-    orders_cols = [
-        "so_ref",
-        "customer_name",
-        "delivery_company",
-        "delivery_suburb",
-        "delivery_state",
-        "delivery_postcode",
-        "cartons",
-        "lines",
-    ]
     orders_path = out_dir / f"{sheet.wave_id}_orders.csv"
-    orders_view = sheet.orders.reindex(columns=orders_cols)
+    orders_view = pd.DataFrame(
+        _orders_rows(sheet.orders), columns=_ORDERS_CSV_COLS
+    )
     orders_view.to_csv(orders_path, index=False)
 
     log.info(

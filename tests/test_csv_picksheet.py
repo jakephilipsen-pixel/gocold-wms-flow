@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from analysis.wave_picks import WavePickSheet
-from output.csv_picksheet import write_wave_csvs
+from output.csv_picksheet import _orders_rows, write_wave_csvs
 
 
 def _make_sheet(wave_id: str = "VIC-bench-01") -> WavePickSheet:
@@ -154,3 +154,59 @@ def test_picks_csv_carries_carton_columns(tmp_path: Path) -> None:
     assert out.iloc[0]["qty_eaches"] == 24
     assert "reserve_unavailable" in out.columns
     assert "qty_short" in out.columns
+
+
+def test_orders_rows_maps_mlor_and_large_badges():
+    """_orders_rows maps the split-policy columns to CSV-friendly badges."""
+    orders = pd.DataFrame([{
+        "so_ref": "R1", "customer_name": "Acme", "delivery_suburb": "Laverton",
+        "delivery_state": "VIC", "cartons": 3, "lines": 4,
+        "run_group": "WOOLWORTHS DC", "mlor_flag": True,
+        "mlor_best_life_days": 25.0, "is_habitually_large": False,
+    }])
+    rows = _orders_rows(orders)
+
+    assert rows[0]["mlor_risk"] == "yes"
+    assert rows[0]["run_group"] == "WOOLWORTHS DC"
+    assert rows[0]["habitually_large"] == ""
+    assert "25" in str(rows[0]["mlor_best_life_days"])
+
+
+def test_orders_rows_defaults_when_columns_absent():
+    """A frame built before Task 11 (no split_policy columns) must not
+    KeyError — every new field reads as its safe default."""
+    orders = pd.DataFrame([{
+        "so_ref": "R2", "customer_name": "Legacy Co",
+        "delivery_suburb": "Scoresby", "delivery_state": "VIC",
+        "cartons": 1, "lines": 1,
+    }])
+    rows = _orders_rows(orders)
+
+    assert rows[0]["run_group"] == ""
+    assert rows[0]["mlor_risk"] == ""
+    assert rows[0]["habitually_large"] == ""
+    assert rows[0]["mlor_best_life_days"] == ""
+
+
+def test_orders_csv_includes_split_policy_columns(tmp_path: Path) -> None:
+    """write_wave_csvs threads the badges through into orders.csv end-to-end."""
+    orders = pd.DataFrame([{
+        "so_ref": "SO-1", "customer_name": "Forage",
+        "delivery_suburb": "Scoresby", "delivery_state": "VIC",
+        "cartons": 5, "lines": 1, "run_group": "WOOLWORTHS DC",
+        "mlor_flag": True, "mlor_best_life_days": 18.0,
+        "is_habitually_large": True,
+    }])
+    sheet = WavePickSheet(
+        wave_id="W-BADGES", stream="3_wave_bench", run_group="WOOLWORTHS DC",
+        receive_date=date(2026, 7, 1), orders=orders,
+        pick_lines=pd.DataFrame(columns=["walk_index"]),
+        total_cartons=5, total_lines=0, estimated_walk_distance_m=0.0,
+    )
+    paths = write_wave_csvs(sheet, tmp_path)
+    out = pd.read_csv(paths.orders)
+
+    assert out.iloc[0]["run_group"] == "WOOLWORTHS DC"
+    assert out.iloc[0]["mlor_risk"] == "yes"
+    assert out.iloc[0]["habitually_large"] == "yes"
+    assert out.iloc[0]["mlor_best_life_days"] == 18.0

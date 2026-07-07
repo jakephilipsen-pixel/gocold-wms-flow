@@ -22,7 +22,8 @@
       </label>
       <label>Run group
         <select class="in" name="run_group_col">
-          <option value="predicted_run" selected>predicted_run</option>
+          <option value="run_group" selected>run_group</option>
+          <option value="predicted_run">predicted_run</option>
           <option value="delivery_state">delivery_state</option>
           <option value="delivery_postcode">delivery_postcode</option>
         </select>
@@ -37,6 +38,20 @@
     <section class="card mb">
       <h4>Live progress</h4>
       <div id="progress"><p class="muted">No run in progress.</p></div>
+    </section>
+    <section class="card mb">
+      <h4>History cache</h4>
+      <p class="muted"><small>Manual rebuild only — no daily pull. Pulls 6
+        months of CC consignments (run model) + packed orders (size
+        profile), read-only; can take several minutes.</small></p>
+      {% if history_message %}<p>{{ history_message }}</p>{% endif %}
+      {% if history_job %}
+      <p class="muted"><small>Last rebuild: {{ history_job.status }}
+        (started {{ history_job.started_at }})</small></p>
+      {% endif %}
+      <form method="post" action="/history/rebuild">
+        <button class="btn sec" type="submit">Rebuild history (6mo · run + size profiles)</button>
+      </form>
     </section>
     <section class="card">
       <h4>Recent runs</h4>

@@ -5,11 +5,15 @@
   / {{ wave.wave_id }}
 </div>
 <div class="mb">
+  <strong>Run group:</strong> {{ wave.run_group or "—" }}
+  {% if wave.stream %}<span class="muted"> · {{ wave.stream }}</span>{% endif %}
+</div>
+<div class="mb">
   <a class="btn sec" href="/runs/{{ wave.run_id }}/files/{{ wave.wave_id }}/{{ wave.wave_id }}_picksheet.pdf">⬇ PDF pick sheet</a>
   <a class="btn sec" href="/runs/{{ wave.run_id }}/files/{{ wave.wave_id }}/{{ wave.wave_id }}_picks.csv">⬇ picks.csv</a>
   <a class="btn sec" href="/runs/{{ wave.run_id }}/files/{{ wave.wave_id }}/{{ wave.wave_id }}_orders.csv">⬇ orders.csv</a>
 </div>
-<section class="card">
+<section class="card mb">
   <table class="tbl">
     <tr><th>Walk #</th><th>Location</th><th>SKU</th><th>Product</th><th>Qty</th>
         <th>Run tot</th><th>Contributing SOs</th></tr>
@@ -34,4 +38,28 @@
     {% endfor %}
   </table>
 </section>
+{% if wave.orders %}
+<section class="card">
+  <h4>Orders in this wave</h4>
+  <table class="tbl">
+    <tr><th>SO ref</th><th>Customer</th><th>Suburb</th><th>State</th>
+        <th>Run group</th><th>Cartons</th><th>Lines</th><th>Flags</th></tr>
+    {% for o in wave.orders %}
+    <tr>
+      <td>{{ o.so_ref }}</td>
+      <td>{{ o.customer }}</td>
+      <td>{{ o.suburb }}</td>
+      <td>{{ o.state }}</td>
+      <td>{{ o.run_group }}</td>
+      <td>{{ o.cartons }}</td>
+      <td>{{ o.lines }}</td>
+      <td>
+        {% if o.mlor_risk == "yes" %}<span class="pill warn">MLOR risk{% if o.mlor_best_life_days not in ("", None) %} ({{ "%.0f"|format(o.mlor_best_life_days) }}d){% endif %}</span>{% endif %}
+        {% if o.habitually_large == "yes" %}<span class="pill bypass">HABITUALLY LARGE</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
 {% endblock %}
