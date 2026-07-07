@@ -44,7 +44,6 @@ import pandas as pd
 
 from .loaders import Snapshot
 from .full_pallet import FullPalletAnalysis
-from .dispatch_link import FLAGGED_DISPATCH
 
 log = logging.getLogger(__name__)
 
@@ -440,8 +439,8 @@ def classify_streams(
       R1. Consignee override_stream is set            -> use that
       R2. Consignee min_cartons override is set
           AND order.total_cartons >= min_cartons      -> STREAM_PALLET
-      R2b. dispatch_flag in FLAGGED_DISPATCH (run
-          untrustworthy / order absent from plan)     -> STREAM_PALLET
+      R2b. (removed 2026-07-07) dispatch_flag no longer forces pallet —
+           run confidence is a dispatcher advisory, size dictates pallet
       R2c. Order's address is habitually-large       -> STREAM_PALLET
       R3. Order has a full_pallet_line flag           -> STREAM_PALLET
       R4. Order pallet_fraction >= threshold          -> STREAM_PALLET
@@ -501,14 +500,12 @@ def classify_streams(
             rules_fired.append("R2_consignee_min_cartons")
             continue
 
-        # R2b: dispatch flagged this order's run as untrustworthy (or it was
-        # absent from the plan) -> build it to a pallet, don't risk the bench.
-        dispatch_flag = getattr(row, "dispatch_flag", None)
-        if isinstance(dispatch_flag, str) and dispatch_flag in FLAGGED_DISPATCH:
-            streams.append(STREAM_PALLET)
-            reasons.append(f"dispatch flag '{dispatch_flag}' -> pallet")
-            rules_fired.append("R2b_dispatch_flagged")
-            continue
+        # R2b (removed 2026-07-07): an untrustworthy predicted run no longer
+        # forces the order to pallet — size dictates the pallet stream, not run
+        # confidence. The `dispatch_flag` remains on the order as a dispatcher
+        # advisory (surfaced in the console/review), it just doesn't hijack the
+        # size decision. Backtest 16-19 Jun showed R2b was pulling 54 tiny orders
+        # (3-14 eaches) onto pallets purely on a conservative confidence flag.
 
         # R2c: this delivery address habitually receives large orders -> build
         # to a pallet even if today's order looks small (address history signal).
