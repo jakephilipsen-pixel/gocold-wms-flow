@@ -117,7 +117,27 @@ def _empty_orders() -> pd.DataFrame:
         "delivery_postcode",
         "cartons",
         "lines",
+        "run_group",
+        "predicted_run",
+        "confidence",
+        "is_habitually_large",
+        "mlor_flag",
+        "mlor_best_life_days",
+        "mlor_reason",
     ])
+
+
+def _bool_flag(meta: pd.Series, col: str) -> bool:
+    """NA-safe boolean lookup on a per-order row.
+
+    ``Series.get`` only falls back to the default when the COLUMN is
+    absent; a column that exists but holds NaN for this row (e.g. an
+    older split_policy run, or a customer outside the MLOR-listed set)
+    would otherwise make ``bool(nan)`` come back True. Treat "absent"
+    and "present-but-NaN" the same: False.
+    """
+    val = meta.get(col, False)
+    return bool(val) if pd.notna(val) else False
 
 
 def _build_sku_location_lookup(
@@ -503,6 +523,18 @@ def generate_wave_pick_sheets(
                     "delivery_postcode": meta.get("delivery_postcode", ""),
                     "cartons": int(round(float(meta.get("total_cartons", 0) or 0))),
                     "lines": int(meta.get("line_count", 0) or 0),
+                    # Split-policy enrichment (Task 11) — carried through so
+                    # the CSV/PDF/web layers can surface run_group + the
+                    # MLOR/habitually-large advisory badges. Defensive
+                    # ``.get`` lookups so a classification built before
+                    # split_policy existed (no such columns) never KeyErrors.
+                    "run_group": meta.get("run_group", ""),
+                    "predicted_run": meta.get("predicted_run", ""),
+                    "confidence": meta.get("confidence", float("nan")),
+                    "is_habitually_large": _bool_flag(meta, "is_habitually_large"),
+                    "mlor_flag": _bool_flag(meta, "mlor_flag"),
+                    "mlor_best_life_days": meta.get("mlor_best_life_days", float("nan")),
+                    "mlor_reason": meta.get("mlor_reason", ""),
                 })
 
         if not order_picks:

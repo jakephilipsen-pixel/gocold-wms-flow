@@ -55,3 +55,24 @@ def test_missing_dispatch_flag_column_is_harmless():
     m = _metrics([{}])
     res = classify_streams(m, _NO_RULES)
     assert res.per_order["stream"].iloc[0] == STREAM_BENCH
+
+
+def test_habitually_large_address_routes_to_pallet():
+    per_order = pd.DataFrame([{
+        "so_id": "1", "so_ref": "R1",
+        "delivery_company_norm": "JOES CAFE",
+        "delivery_state": "VIC", "delivery_postcode": "3930", "delivery_suburb": "ELIZA",
+        "total_cartons": 5, "pallet_fraction": 0.1,
+        "has_pickbench_sku": False, "all_direct_skus": True,
+        "has_unknown_pickbench": False, "has_full_pallet_line": False,
+        "full_pallet_line_count": 0,
+        "is_habitually_large": True,
+    }])
+    metrics = OrderMetricsResult(
+        per_order=per_order, n_orders=1,
+        n_orders_with_dims=1, n_orders_partial_dims=0,
+        pallet_fraction_method_summary={},
+    )
+    out = classify_streams(metrics, _NO_RULES)
+    assert out.per_order.iloc[0]["stream"] == STREAM_PALLET
+    assert "R2c" in out.per_order.iloc[0]["rule_fired"]

@@ -211,9 +211,12 @@ def test_download_traversal_404(tmp_path, client):
     assert r.status_code == 404
 
 
-def test_index_form_defaults_to_predicted_run(client):
+def test_index_form_defaults_to_run_group(client):
+    """Task 11: the console groups by the DC-consolidated run_group by
+    default now; predicted_run is still offered, just not selected."""
     resp = client.get("/")
     assert resp.status_code == 200
+    assert 'value="run_group" selected' in resp.text
     assert "predicted_run" in resp.text
 
 
@@ -335,3 +338,110 @@ def test_list_runs_surfaces_carton_counts(tmp_path):
     runs = list_runs(tmp_path)
     assert runs[0]["n_lines_carton_pick"] == 4
     assert runs[0]["n_carton_picks_no_reserve"] == 1
+
+
+def test_get_wave_includes_manifest_header_fields(tmp_path):
+    """Task 11: wave_detail needs run_group/stream for its header, which
+    only live in the run's manifest.json, not the per-wave CSVs."""
+    from web.runs import get_wave
+    _make_run(tmp_path, "20260604_081200")
+    wave = get_wave(tmp_path, "20260604_081200", "VIC-bench-01")
+    assert wave["run_group"] == "VIC"
+    assert wave["stream"] == "3_wave_bench"
+
+
+def test_get_run_surfaces_mlor_and_large_rollups(tmp_path):
+    """Task 11: each wave entry gets n_mlor_risk / n_habitually_large,
+    rolled up from that wave's own orders.csv."""
+    from web.runs import get_run
+    run = _make_run(tmp_path, "20260604_081200")
+    pd.DataFrame([
+        {"so_ref": "SO-1", "customer": "Forage", "run_group": "VIC",
+         "cartons": 14, "lines": 1, "habitually_large": "yes",
+         "mlor_risk": "yes", "mlor_best_life_days": 12.0},
+    ]).to_csv(run / "VIC-bench-01" / "VIC-bench-01_orders.csv", index=False)
+    r = get_run(tmp_path, "20260604_081200")
+    assert r["waves"][0]["n_mlor_risk"] == 1
+    assert r["waves"][0]["n_habitually_large"] == 1
+
+
+def test_get_run_rollups_default_zero_when_columns_absent(tmp_path):
+    """A pre-Task-11 orders.csv (no mlor_risk/habitually_large columns)
+    must not raise — rollups just read as zero."""
+    from web.runs import get_run
+    _make_run(tmp_path, "20260604_081200")  # legacy-shaped orders.csv
+    r = get_run(tmp_path, "20260604_081200")
+    assert r["waves"][0]["n_mlor_risk"] == 0
+    assert r["waves"][0]["n_habitually_large"] == 0
+
+
+def test_run_detail_shows_mlor_and_large_pills(tmp_path, client):
+    base = tmp_path / "data" / "processed" / "waves"
+    run = _make_run(base, "20260604_081200")
+    pd.DataFrame([
+        {"so_ref": "SO-1", "customer": "Forage", "run_group": "VIC",
+         "cartons": 14, "lines": 1, "habitually_large": "yes",
+         "mlor_risk": "yes", "mlor_best_life_days": 12.0},
+    ]).to_csv(run / "VIC-bench-01" / "VIC-bench-01_orders.csv", index=False)
+    r = client.get("/runs/20260604_081200")
+    assert r.status_code == 200
+    assert "MLOR 1" in r.text
+    assert "LARGE 1" in r.text
+
+
+def test_wave_detail_shows_run_group_header_and_order_pills(tmp_path, client):
+    base = tmp_path / "data" / "processed" / "waves"
+    run = _make_run(base, "20260604_081200")
+    pd.DataFrame([
+        {"so_ref": "SO-1", "customer": "Forage", "suburb": "Scoresby",
+         "state": "VIC", "run_group": "WOOLWORTHS DC", "cartons": 14,
+         "lines": 1, "habitually_large": "yes", "mlor_risk": "yes",
+         "mlor_best_life_days": 12.0},
+    ]).to_csv(run / "VIC-bench-01" / "VIC-bench-01_orders.csv", index=False)
+    r = client.get("/runs/20260604_081200/waves/VIC-bench-01")
+    assert r.status_code == 200
+    assert "WOOLWORTHS DC" in r.text
+    assert "MLOR risk" in r.text
+    assert "(12d)" in r.text
+    assert "HABITUALLY LARGE" in r.text
+
+
+def test_post_history_rebuild_starts_job_and_reports_started(tmp_path):
+    from fastapi.testclient import TestClient
+    import web.app as appmod
+
+    def fake_runner(cmd, **kwargs):
+        import subprocess
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    app = appmod.create_app(repo_root=tmp_path)
+    app.state.history_manager._runner = fake_runner
+    client = TestClient(app)
+    r = client.post("/history/rebuild")
+    assert r.status_code == 200
+    assert "rebuild started" in r.text.lower()
+
+
+def test_post_history_rebuild_rejects_when_active(tmp_path):
+    from fastapi.testclient import TestClient
+    import web.app as appmod
+
+    def slow(cmd, **kwargs):
+        import subprocess
+        import time as _time
+        _time.sleep(0.3)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    app = appmod.create_app(repo_root=tmp_path)
+    app.state.history_manager._runner = slow
+    client = TestClient(app)
+    client.post("/history/rebuild")
+    r2 = client.post("/history/rebuild")
+    assert "already in progress" in r2.text.lower()
+
+
+def test_index_shows_history_rebuild_button(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "Rebuild history" in r.text
+    assert 'action="/history/rebuild"' in r.text

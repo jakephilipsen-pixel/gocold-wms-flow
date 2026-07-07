@@ -42,7 +42,7 @@ class DispatchRunSettings:
     output to a tmp dir).
     """
     repo_root: Path
-    history_days: int = 90
+    history_days: int = 180
     skip_learn: bool = False
     zones_path: Path | None = None
     model_path: Path | None = None

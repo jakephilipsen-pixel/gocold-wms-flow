@@ -442,6 +442,7 @@ def classify_streams(
           AND order.total_cartons >= min_cartons      -> STREAM_PALLET
       R2b. dispatch_flag in FLAGGED_DISPATCH (run
           untrustworthy / order absent from plan)     -> STREAM_PALLET
+      R2c. Order's address is habitually-large       -> STREAM_PALLET
       R3. Order has a full_pallet_line flag           -> STREAM_PALLET
       R4. Order pallet_fraction >= threshold          -> STREAM_PALLET
       R5. Order has_unknown_pickbench (any SKU
@@ -507,6 +508,14 @@ def classify_streams(
             streams.append(STREAM_PALLET)
             reasons.append(f"dispatch flag '{dispatch_flag}' -> pallet")
             rules_fired.append("R2b_dispatch_flagged")
+            continue
+
+        # R2c: this delivery address habitually receives large orders -> build
+        # to a pallet even if today's order looks small (address history signal).
+        if bool(getattr(row, "is_habitually_large", False)):
+            streams.append(STREAM_PALLET)
+            reasons.append("address habitually receives large orders -> pallet")
+            rules_fired.append("R2c_habitually_large")
             continue
 
         # R3: any line flagged as full pallet

@@ -562,6 +562,29 @@ def _unallocated_table(pick_lines: pd.DataFrame) -> Table:
     return table
 
 
+def _order_badges_html(r) -> str:
+    """Compact annotation line for an order-summary row: run_group plus
+    the MLOR/habitually-large advisory badges from split_policy.
+
+    Rendered as extra lines under the customer name rather than new
+    columns, so the table structure/widths are untouched. Absent columns
+    (older ``WavePickSheet`` frames) simply render nothing.
+    """
+    parts: list[str] = []
+    run_group = str(getattr(r, "run_group", "") or "")
+    if run_group:
+        parts.append(f"<font size=7 color='#003366'>{_esc(run_group)}</font>")
+    if _flag(getattr(r, "mlor_flag", False)):
+        days = getattr(r, "mlor_best_life_days", None)
+        day_txt = f" {int(round(float(days)))}d" if pd.notna(days) else ""
+        parts.append(
+            f"<font size=7 color='#c0392b'><b>MLOR{day_txt}</b></font>"
+        )
+    if _flag(getattr(r, "is_habitually_large", False)):
+        parts.append("<font size=7 color='#b07d12'><b>LARGE</b></font>")
+    return "<br/>".join(parts)
+
+
 def _orders_table(sheet: WavePickSheet) -> Table:
     header_white_style = ParagraphStyle(
         "header_white",
@@ -584,11 +607,15 @@ def _orders_table(sheet: WavePickSheet) -> Table:
             str(r.delivery_postcode or "").strip(),
         ]
         dest = ", ".join(p for p in dest_parts if p)
+        customer_html = _esc(r.customer_name)
+        badges = _order_badges_html(r)
+        if badges:
+            customer_html += f"<br/>{badges}"
         rows.append([
             _wrap_cell(
                 f"<b>{_esc(r.so_ref)}</b>", THEME.body_font_bold, 10,
             ),
-            _wrap_cell(_esc(r.customer_name), THEME.body_font, 9),
+            _wrap_cell(customer_html, THEME.body_font, 9),
             _wrap_cell(_esc(dest), THEME.body_font, 9),
             _wrap_cell(
                 f"<b>{int(r.cartons or 0):,}</b>",

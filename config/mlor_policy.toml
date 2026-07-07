@@ -1,0 +1,14 @@
+# Minimum Life On Receipt (MLOR) — selected destinations only.
+# A destination NOT listed here gets no MLOR evaluation and no flag.
+# Keys are matched most-specific first: an [address."<address_key>"] entry
+# overrides a [company."<normalised company>"] entry.
+# address_key = lower-cased "suburb state postcode" (e.g. "mount eliza vic 3930").
+# company key = routing._normalise_consignee output (UPPER, e.g. "WOOLWORTHS DC").
+# v1 supports absolute min_days only (min_life_pct needs a shelf-life master).
+
+[company]
+# "WOOLWORTHS DC" = 90
+# "COLES RDC" = 60
+
+[address]
+# "mount eliza vic 3930" = 45
