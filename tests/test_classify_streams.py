@@ -35,12 +35,17 @@ def _metrics(rows: list[dict]) -> OrderMetricsResult:
     )
 
 
-def test_dispatch_flagged_order_routes_to_pallet():
+def test_dispatch_flag_no_longer_forces_pallet():
+    # R2b removed 2026-07-07: an uncertain predicted run is a dispatcher advisory,
+    # it must NOT hijack the size decision. A small flagged order falls through to
+    # its size-appropriate stream (bench here, given has_pickbench_sku=True) — the
+    # backtest showed R2b was palletising tiny orders on a conservative confidence
+    # flag despite 96% run-prediction accuracy.
     for flag in ("mixed", "new_address", "stale", "no_address", "no_run"):
         m = _metrics([{"dispatch_flag": flag}])
         res = classify_streams(m, _NO_RULES)
-        assert res.per_order["stream"].iloc[0] == STREAM_PALLET, flag
-        assert res.per_order["rule_fired"].iloc[0] == "R2b_dispatch_flagged"
+        assert res.per_order["stream"].iloc[0] == STREAM_BENCH, flag
+        assert res.per_order["rule_fired"].iloc[0] != "R2b_dispatch_flagged"
 
 
 def test_stable_flag_does_not_force_pallet():

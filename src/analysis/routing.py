@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import time as dt_time
 from pathlib import Path
 
@@ -44,7 +44,6 @@ import pandas as pd
 
 from .loaders import Snapshot
 from .full_pallet import FullPalletAnalysis
-from .dispatch_link import FLAGGED_DISPATCH
 
 log = logging.getLogger(__name__)
 
@@ -59,24 +58,52 @@ PALLET_USABLE_CUBE_MM3 = (
     PALLET_FOOTPRINT_L_MM * PALLET_FOOTPRINT_W_MM * PALLET_USABLE_HEIGHT_MM
 )
 
-# Default Stream 1 trigger. Calibrated 2026-06-08 against a 90-day order window
-# (6,085 orders): 0.51 is the 90th-percentile knee of real cube-fractions and
-# catches pallet picks from ~56 cartons up - the bottom of Go Cold's 60-90 carton
-# pallet range. Full pallets are caught regardless via the position method
-# (cartons / cartons_per_pallet); this threshold only governs partial pallets.
-# Retune with scripts/calibrate_pallet_cube.py; override per-run via the flag.
-DEFAULT_PALLET_FRACTION_THRESHOLD = 0.51
+# Default Stream 1 trigger — an order at/above this cube-fraction is SPLIT OFF as
+# its own pallet job (picks its own pallet, releases on its own) rather than going
+# into a combined batch wave. Originally calibrated 0.51 (2026-06-08, the
+# 90th-percentile knee over a 90-day / 6,085-order window). Operator dropped it to
+# 0.31 on 2026-07-07 to split more mid-size orders off the combined waves. Full
+# pallets are caught regardless via the position method (cartons /
+# cartons_per_pallet); this threshold only governs partial pallets. Retune with
+# scripts/calibrate_pallet_cube.py; override per-run via the flag.
+DEFAULT_PALLET_FRACTION_THRESHOLD = 0.31
 
-# Default wave release rule - hold to 13:00 (Melbourne local time) and
-# release earlier if accumulated cartons reaches threshold.
-DEFAULT_WAVE_CUTOFF = dt_time(13, 0)
+# Default wave release rule - polled hourly 09:10..13:10 (Melbourne local),
+# releasing earlier if accumulated cartons reach the threshold; 13:10 is the
+# final cutoff that releases whatever is left (operator schedule 2026-07-07).
+DEFAULT_WAVE_CUTOFF = dt_time(13, 10)
+# Poll times the wave generator is triggered at (a fixed schedule, not a loop).
+WAVE_POLL_TIMES = (dt_time(9, 10), dt_time(10, 10), dt_time(11, 10),
+                   dt_time(12, 10), dt_time(13, 10))
 DEFAULT_EARLY_RELEASE_CARTONS = 30
+# A run's UNDERSIZED wave orders release once they accumulate this many pallets
+# of cube; a run under it is held in "awaiting pick and pack" for the next poll
+# and only released at the final (13:10) cutoff. Pallet jobs release on their own
+# and are not subject to this (operator rule 2026-07-07).
+DEFAULT_MIN_PALLET_FRACTION = 0.81
+
+# Run groups exempt from the accumulation hold: their undersized wave orders
+# release on every poll without waiting to fill a pallet (operator rule
+# 2026-07-07 — SubZero orders must go out each poll, never held). The names must
+# match the canonical run label produced by dispatch.run_alias.canonicalise_run.
+DEFAULT_NO_ACCUMULATE_RUNS: frozenset[str] = frozenset({"SUB ZERO"})
 
 # Stream identifiers - used in output and downstream tooling.
 STREAM_PALLET = "1_pallet_pick"
 STREAM_BYPASS = "2_wave_bypass"
 STREAM_BENCH = "3_wave_bench"
 STREAM_UNCLASSIFIED = "0_unclassified"  # missing dims; needs measurement
+
+# Labels for combine-zones mode: undersized bypass+bench orders from many runs
+# are pooled into one batch-pick wave, then sorted to drivers afterwards. The
+# wave spans runs, so its run_group is MIXED and each order carries its own
+# driver on the per-order sheet.
+STREAM_COMBINED = "combined"
+MIXED_RUN = "MIXED"
+# Cube ceiling for one combined batch-pick wave (a full pallet). A wave closes
+# and releases once its accumulated cube reaches this; the trailing remainder is
+# held for the next poll (operator 2026-07-07: "up to 1.0 per wave").
+DEFAULT_COMBINE_CAP = 1.0
 
 
 @dataclass
@@ -106,11 +133,12 @@ class ConsigneeProfile:
 
 @dataclass
 class WavePlan:
-    """Wave release schedule for streams 2 + 3."""
+    """Wave release schedule."""
     per_wave: pd.DataFrame  # one row per (date, run_group, stream, wave_index)
     per_order_assignment: pd.DataFrame  # order_id -> wave_id mapping
     cutoff_used: dt_time
     early_release_cartons: int
+    held_order_ids: list = field(default_factory=list)  # under 1.0 pallet — wait for next poll
 
 
 # ---------- name normalisation ----------
@@ -440,8 +468,8 @@ def classify_streams(
       R1. Consignee override_stream is set            -> use that
       R2. Consignee min_cartons override is set
           AND order.total_cartons >= min_cartons      -> STREAM_PALLET
-      R2b. dispatch_flag in FLAGGED_DISPATCH (run
-          untrustworthy / order absent from plan)     -> STREAM_PALLET
+      R2b. (removed 2026-07-07) dispatch_flag no longer forces pallet —
+           run confidence is a dispatcher advisory, size dictates pallet
       R2c. Order's address is habitually-large       -> STREAM_PALLET
       R3. Order has a full_pallet_line flag           -> STREAM_PALLET
       R4. Order pallet_fraction >= threshold          -> STREAM_PALLET
@@ -501,14 +529,12 @@ def classify_streams(
             rules_fired.append("R2_consignee_min_cartons")
             continue
 
-        # R2b: dispatch flagged this order's run as untrustworthy (or it was
-        # absent from the plan) -> build it to a pallet, don't risk the bench.
-        dispatch_flag = getattr(row, "dispatch_flag", None)
-        if isinstance(dispatch_flag, str) and dispatch_flag in FLAGGED_DISPATCH:
-            streams.append(STREAM_PALLET)
-            reasons.append(f"dispatch flag '{dispatch_flag}' -> pallet")
-            rules_fired.append("R2b_dispatch_flagged")
-            continue
+        # R2b (removed 2026-07-07): an untrustworthy predicted run no longer
+        # forces the order to pallet — size dictates the pallet stream, not run
+        # confidence. The `dispatch_flag` remains on the order as a dispatcher
+        # advisory (surfaced in the console/review), it just doesn't hijack the
+        # size decision. Backtest 16-19 Jun showed R2b was pulling 54 tiny orders
+        # (3-14 eaches) onto pallets purely on a conservative confidence flag.
 
         # R2c: this delivery address habitually receives large orders -> build
         # to a pallet even if today's order looks small (address history signal).
@@ -719,18 +745,37 @@ def plan_waves(
     early_release_cartons: int = DEFAULT_EARLY_RELEASE_CARTONS,
     run_group_col: str = "delivery_state",
     include_immediate_streams: bool = False,
+    min_pallet_fraction: float = DEFAULT_MIN_PALLET_FRACTION,
+    hold_underfilled: bool = False,
+    no_accumulate_runs: frozenset[str] = DEFAULT_NO_ACCUMULATE_RUNS,
+    combine_zones: bool = False,
+    combine_cap: float = DEFAULT_COMBINE_CAP,
 ) -> WavePlan:
     """Group wave-eligible orders into release waves.
 
-    Streams 2 + 3 (bypass / bench) accumulate FIFO by ts_packed within each
-    (received_date, run_group, stream) group; a wave releases when accumulated
-    cartons cross early_release_cartons, and leftovers form a final cutoff wave.
+    Undersized bypass/bench orders accumulate FIFO by ts_packed within each
+    (received_date, run_group) group and release a wave once their cube reaches
+    min_pallet_fraction (0.81) pallets; a run still under that is HELD for the
+    next poll (hold_underfilled) and flushed only at the final 13:10 cutoff.
+    Runs in ``no_accumulate_runs`` (e.g. SubZero) skip the hold entirely — their
+    undersized orders release as one wave every poll, never accumulating.
+    Pallet jobs (>= the pallet threshold) release on their own, grouped by run —
+    they never wait (operator 2026-07-07).
 
-    When ``include_immediate_streams`` is True, streams 1 (pallet) + 0
-    (unclassified) also emit ONE wave per (received_date, run_group, stream)
-    with no accumulation (``release_reason="immediate"``) so the sheet
-    generator produces pick-to-pallet paperwork for them. When False (default),
-    they are excluded - preserving the historical streams-2/3-only behaviour.
+    ``combine_zones`` switches the undersized handling from per-run waves to
+    cross-run batch picks: all non-SubZero bypass+bench orders (fully combined,
+    both streams) are pooled per received_date and packed WHOLE-run into waves of
+    up to ``combine_cap`` (1.0) pallet of cube — small runs share a wave, a run
+    larger than the cap splits, and no run ever straddles a wave boundary (so a
+    driver's orders come off one pick). Each wave is MIXED-run; every order keeps
+    its own driver so the sheet can sort picks to drivers afterwards. SubZero
+    still releases every poll; pallet jobs still release on their own. This cuts
+    wave count when many small runs would otherwise each spawn a near-empty wave.
+
+    When ``include_immediate_streams`` is True, stream 0 (unclassified /
+    missing-dims) emits ONE immediate side-sheet per (received_date, run_group)
+    so those SKUs get surfaced for measurement. When False (default) it's
+    excluded.
 
     run_group_col defaults to delivery_state; pass "predicted_run" to group by
     the dispatch-predicted delivery run.
@@ -766,14 +811,44 @@ def plan_waves(
     waves_summary_rows: list[dict] = []
     group_keys = ["receive_date", run_group_col, "stream"]
 
-    # --- streams 2 + 3: accumulate with early-release + cutoff ---
+    # --- undersized (bypass/bench) accumulate by run; release at >= min_pallet_fraction ---
+    # Operator rule 2026-07-07: a run's UNDERSIZED wave orders accumulate cube
+    # and release once they reach min_pallet_fraction (0.81) pallets; a run still
+    # under that is HELD in awaiting-pick-and-pack for the next poll
+    # (hold_underfilled) and only released at the final 13:10 cutoff. Pallet jobs
+    # do NOT wait — they release on their own (see the pallet block below).
+    # Runs in no_accumulate_runs (SubZero) are exempt from the hold: their
+    # undersized orders release as one wave immediately, every poll.
+    held_ids: list = []
     eligible = work[work["stream"].isin([STREAM_BYPASS, STREAM_BENCH])].copy()
-    if not eligible.empty:
+    if not eligible.empty and combine_zones:
+        _plan_combined_waves(
+            eligible, run_group_col, no_accumulate_runs, combine_cap,
+            hold_underfilled, held_ids,
+            waves_per_order_rows, waves_summary_rows,
+        )
+    elif not eligible.empty:
         eligible = eligible.sort_values(
             ["receive_date", run_group_col, "stream", "ts_packed"]
         ).reset_index(drop=True)
         for keys, group in eligible.groupby(group_keys, sort=False, dropna=False):
             receive_date, run_group, stream = keys
+
+            # No-accumulate runs (SubZero): release everything now, never held.
+            if run_group in no_accumulate_runs:
+                wave_orders = [{
+                    "so_id": row.so_id,
+                    "cartons": float(row.total_cartons),
+                    "ts_packed": row.ts_packed,
+                } for row in group.itertuples(index=False)]
+                wave_id = _make_wave_id(receive_date, run_group, stream, 1)
+                _emit_wave(
+                    wave_id, receive_date, run_group, stream, 1,
+                    wave_orders, "no_accumulate",
+                    waves_per_order_rows, waves_summary_rows,
+                )
+                continue
+
             accumulated = 0.0
             wave_idx = 1
             wave_orders: list[dict] = []
@@ -783,31 +858,60 @@ def plan_waves(
                     "cartons": float(row.total_cartons),
                     "ts_packed": row.ts_packed,
                 })
-                accumulated += float(row.total_cartons)
-                if accumulated >= early_release_cartons:
+                pf = getattr(row, "pallet_fraction", 0.0)
+                accumulated += 0.0 if pd.isna(pf) else float(pf)
+                if accumulated >= min_pallet_fraction:
                     wave_id = _make_wave_id(
                         receive_date, run_group, stream, wave_idx)
                     _emit_wave(
                         wave_id, receive_date, run_group, stream, wave_idx,
-                        wave_orders, "early_release",
+                        wave_orders, "filled_pallet",
                         waves_per_order_rows, waves_summary_rows,
                     )
                     wave_orders = []
                     accumulated = 0.0
                     wave_idx += 1
             if wave_orders:
-                wave_id = _make_wave_id(
-                    receive_date, run_group, stream, wave_idx)
-                _emit_wave(
-                    wave_id, receive_date, run_group, stream, wave_idx,
-                    wave_orders, "cutoff_release",
-                    waves_per_order_rows, waves_summary_rows,
-                )
+                # Under a full pallet. Hold for the next poll unless this is the
+                # final cutoff run (hold_underfilled=False), which flushes it.
+                if hold_underfilled:
+                    held_ids.extend(o["so_id"] for o in wave_orders)
+                else:
+                    wave_id = _make_wave_id(
+                        receive_date, run_group, stream, wave_idx)
+                    _emit_wave(
+                        wave_id, receive_date, run_group, stream, wave_idx,
+                        wave_orders, "cutoff_release",
+                        waves_per_order_rows, waves_summary_rows,
+                    )
 
-    # --- streams 1 + 0: one immediate wave per (date, run, stream) ---
+    # --- pallet jobs: release on their own, grouped by run (never held) ---
+    # A pallet-classified order (>= the pallet threshold, ~0.51 pallet) is a
+    # pallet, so it ships without waiting to top up to a full pallet — one wave
+    # per (date, run) holding that run's pallet jobs (operator 2026-07-07).
+    pallet = work[work["stream"] == STREAM_PALLET].copy()
+    if not pallet.empty:
+        pallet = pallet.sort_values(
+            ["receive_date", run_group_col, "stream", "ts_packed"]
+        ).reset_index(drop=True)
+        for keys, group in pallet.groupby(group_keys, sort=False, dropna=False):
+            receive_date, run_group, stream = keys
+            wave_orders = [{
+                "so_id": row.so_id,
+                "cartons": float(row.total_cartons),
+                "ts_packed": row.ts_packed,
+            } for row in group.itertuples(index=False)]
+            wave_id = _make_wave_id(receive_date, run_group, stream, 1)
+            _emit_wave(
+                wave_id, receive_date, run_group, stream, 1,
+                wave_orders, "pallet",
+                waves_per_order_rows, waves_summary_rows,
+            )
+
+    # --- stream 0 (unclassified / missing dims): one immediate side sheet ---
     if include_immediate_streams:
         immediate = work[
-            work["stream"].isin([STREAM_PALLET, STREAM_UNCLASSIFIED])
+            work["stream"].isin([STREAM_UNCLASSIFIED])
         ].copy()
         if not immediate.empty:
             immediate = immediate.sort_values(
@@ -833,17 +937,17 @@ def plan_waves(
     per_wave_df = pd.DataFrame(waves_summary_rows)
 
     log.info(
-        "planned %d waves across %d orders (cutoff=%s, early=%d cartons, "
-        "immediate=%s)",
-        len(per_wave_df), len(per_order_df),
-        cutoff.strftime("%H:%M"), early_release_cartons,
-        include_immediate_streams,
+        "planned %d waves across %d orders (min_pallet=%.2f, cutoff=%s, "
+        "held for next poll=%d orders, immediate=%s)",
+        len(per_wave_df), len(per_order_df), min_pallet_fraction,
+        cutoff.strftime("%H:%M"), len(held_ids), include_immediate_streams,
     )
 
     return WavePlan(
         per_wave=per_wave_df,
         per_order_assignment=per_order_df,
         cutoff_used=cutoff,
+        held_order_ids=held_ids,
         early_release_cartons=early_release_cartons,
     )
 
@@ -889,6 +993,10 @@ def _emit_wave(
             "cartons": o["cartons"],
             "ts_packed": o["ts_packed"],
             "stream": stream,
+            # In combine-zones mode the wave is MIXED-run; each order keeps its
+            # own driver so pickers can sort to drivers after the batch pick.
+            # None on single-run waves (the wave's run_group already names it).
+            "driver": o.get("driver"),
         })
     summary_rows.append({
         "wave_id": wave_id,
@@ -900,3 +1008,117 @@ def _emit_wave(
         "order_count": len(wave_orders),
         "total_cartons": total_cartons,
     })
+
+
+def _plan_combined_waves(
+    eligible: pd.DataFrame,
+    run_group_col: str,
+    no_accumulate_runs: frozenset[str],
+    combine_cap: float,
+    hold_underfilled: bool,
+    held_ids: list,
+    per_order_rows: list[dict],
+    summary_rows: list[dict],
+) -> None:
+    """Cross-run batch-pick planning (combine_zones=True).
+
+    SubZero (no_accumulate) runs still release every poll, one wave per
+    (date, run), never held. Every other undersized order — both streams,
+    fully combined — is pooled per received_date and packed into MIXED-run
+    waves of up to ``combine_cap`` pallet of cube.
+
+    Runs are packed WHOLE (a run's orders never straddle a wave boundary, so a
+    driver's orders come off a single pick): each run is one unit, and units are
+    next-fit packed largest-first into <= cap waves. Only a run whose own cube
+    exceeds the cap is pre-split into <= cap chunks (the legit "big run stays
+    split"). Each order carries its own ``driver``. The trailing open wave (the
+    remainder that couldn't be closed) is held for the next poll unless
+    hold_underfilled is False (final cutoff), which flushes it.
+    """
+    def _order_dict(row) -> dict:
+        return {
+            "so_id": row.so_id,
+            "cartons": float(row.total_cartons),
+            "ts_packed": row.ts_packed,
+            "driver": getattr(row, run_group_col),
+        }
+
+    def _pf(row) -> float:
+        pf = getattr(row, "pallet_fraction", 0.0)
+        return 0.0 if pd.isna(pf) else float(pf)
+
+    is_subzero = eligible[run_group_col].isin(no_accumulate_runs)
+
+    # SubZero: exempt from the hold — one combined wave per (date, run) now.
+    subz = eligible[is_subzero].sort_values(
+        ["receive_date", run_group_col, "ts_packed"])
+    for keys, group in subz.groupby(
+        ["receive_date", run_group_col], sort=False, dropna=False
+    ):
+        receive_date, run_group = keys
+        wave_orders = [_order_dict(r) for r in group.itertuples(index=False)]
+        wave_id = _make_wave_id(receive_date, run_group, STREAM_COMBINED, 1)
+        _emit_wave(
+            wave_id, receive_date, run_group, STREAM_COMBINED, 1,
+            wave_orders, "no_accumulate", per_order_rows, summary_rows,
+        )
+
+    # Everyone else: pack WHOLE runs across zones into <= cap waves.
+    rest = eligible[~is_subzero].sort_values(
+        ["receive_date", run_group_col, "ts_packed"])
+    for receive_date, group in rest.groupby(
+        "receive_date", sort=False, dropna=False
+    ):
+        # 1. one unit per run (FIFO within run); a run whose cube exceeds the
+        #    cap is pre-split into <= cap chunks.
+        units: list[dict] = []
+        for _run, rg in group.groupby(run_group_col, sort=False, dropna=False):
+            chunk: list[dict] = []
+            acc = 0.0
+            for row in rg.itertuples(index=False):
+                pf = _pf(row)
+                if chunk and acc + pf > combine_cap:
+                    units.append({"orders": chunk, "pf": acc})
+                    chunk = []
+                    acc = 0.0
+                chunk.append(_order_dict(row))
+                acc += pf
+            if chunk:
+                units.append({"orders": chunk, "pf": acc})
+
+        # 2. next-fit pack units (largest run first) into <= cap waves. A wave
+        #    closes (releases) when the next run won't fit; the last still-open
+        #    wave is the remainder.
+        units.sort(key=lambda u: -u["pf"])
+        closed: list[dict] = []
+        cur: dict | None = None
+        for u in units:
+            if cur is None:
+                cur = {"orders": list(u["orders"]), "pf": u["pf"]}
+            elif cur["pf"] + u["pf"] <= combine_cap + 1e-9:
+                cur["orders"].extend(u["orders"])
+                cur["pf"] += u["pf"]
+            else:
+                closed.append(cur)
+                cur = {"orders": list(u["orders"]), "pf": u["pf"]}
+
+        # 3. closed waves release; the trailing remainder holds (or flushes).
+        wave_idx = 1
+        for b in closed:
+            wave_id = _make_wave_id(
+                receive_date, MIXED_RUN, STREAM_COMBINED, wave_idx)
+            _emit_wave(
+                wave_id, receive_date, MIXED_RUN, STREAM_COMBINED, wave_idx,
+                b["orders"], "combined_pallet", per_order_rows, summary_rows,
+            )
+            wave_idx += 1
+        if cur is not None:
+            if hold_underfilled:
+                held_ids.extend(o["so_id"] for o in cur["orders"])
+            else:
+                wave_id = _make_wave_id(
+                    receive_date, MIXED_RUN, STREAM_COMBINED, wave_idx)
+                _emit_wave(
+                    wave_id, receive_date, MIXED_RUN, STREAM_COMBINED, wave_idx,
+                    cur["orders"], "cutoff_release", per_order_rows, summary_rows,
+                )

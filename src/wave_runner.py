@@ -24,6 +24,8 @@ import pandas as pd
 from analysis import (
     DEFAULT_AWAITING_STATUS,
     DEFAULT_EARLY_RELEASE_CARTONS,
+    DEFAULT_MIN_PALLET_FRACTION,
+    DEFAULT_NO_ACCUMULATE_RUNS,
     DEFAULT_FULL_PALLET_RATIO,
     DEFAULT_LINES_PER_HOUR,
     DEFAULT_PALLET_FRACTION_THRESHOLD,
@@ -68,9 +70,16 @@ class WaveRunSettings:
     """
     repo_root: Path
     status: str = DEFAULT_AWAITING_STATUS
-    customer_name: str | None = None
+    customer_name: str | None = "The Forage Company"   # exact — the only target (NOT "...Brands")
     pallet_fraction_threshold: float = DEFAULT_PALLET_FRACTION_THRESHOLD
     early_release_cartons: int = DEFAULT_EARLY_RELEASE_CARTONS
+    # A run releases when its accumulated cube reaches this many pallets; under
+    # it, orders wait in awaiting-pick-and-pack for the next poll. hold_underfilled
+    # is False only on the final 13:10 poll (flush the remainder).
+    min_pallet_fraction: float = DEFAULT_MIN_PALLET_FRACTION
+    hold_underfilled: bool = True
+    # Runs exempt from the accumulation hold — release every poll, never held.
+    no_accumulate_runs: frozenset[str] = DEFAULT_NO_ACCUMULATE_RUNS
     run_group_col: str = "run_group"
     min_full_cartons: int = 1
     lines_per_hour: int = DEFAULT_LINES_PER_HOUR
@@ -620,6 +629,9 @@ def run_wave_generation(
             sku_locations=sku_locations,
             run_group_col=settings.run_group_col,
             early_release_cartons=settings.early_release_cartons,
+            min_pallet_fraction=settings.min_pallet_fraction,
+            hold_underfilled=settings.hold_underfilled,
+            no_accumulate_runs=settings.no_accumulate_runs,
             include_immediate_streams=settings.include_pallet_sheets)
         emit("generate",
              f"{result.summary['n_waves']} waves, "

@@ -1,0 +1,15 @@
+# Delivery-run label aliases — fold CartonCloud run-label variants to one
+# canonical run so orders that physically travel together group together.
+#
+# Each table is a canonical run name; `prefixes` are the (case-insensitive)
+# run-label prefixes that map to it. First match wins. Operator rules
+# (Jake, 2026-07-07):
+#   - all REG-* regional runs go via SubZero freight -> one "SUB ZERO" run
+#   - SURF COAST is one run regardless of the day-of-week label
+#     ("SURF COAST - Tuesday" / "- Wednesday/Thursday" -> "SURF COAST")
+
+["SUB ZERO"]
+prefixes = ["REG", "SUB ZERO", "SUBZERO"]
+
+["SURF COAST"]
+prefixes = ["SURF COAST"]
