@@ -13,6 +13,7 @@ import importlib.util
 import json
 import logging
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -239,6 +240,31 @@ def _latest_file(dirpath: Path, pattern: str) -> Path | None:
         reverse=True,
     )
     return candidates[0] if candidates else None
+
+
+ADDRESS_PROFILE_REL = Path("data") / "dispatch" / "address_profile.parquet"
+
+
+def load_address_profile(repo_root: Path) -> pd.DataFrame:
+    """Load the cached habitually-large address profile, or clean-fail.
+
+    The profile is produced by the manual ``scripts/build_history.py`` step; we
+    never rebuild it inside a wave run.
+    """
+    path = Path(repo_root) / ADDRESS_PROFILE_REL
+    if not path.exists():
+        raise CartonCloudError(
+            f"no address profile at {path} — run build_history first "
+            "(rebuild history), then generate waves")
+    return pd.read_parquet(path)
+
+
+def address_profile_age_days(repo_root: Path) -> float | None:
+    """Age in days of the cached address profile, or None if absent."""
+    path = Path(repo_root) / ADDRESS_PROFILE_REL
+    if not path.exists():
+        return None
+    return (time.time() - path.stat().st_mtime) / 86400.0
 
 
 def _load_location_roles(repo_root: Path) -> dict[str, bool] | None:
