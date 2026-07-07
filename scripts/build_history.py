@@ -49,6 +49,37 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def _md_table(df: pd.DataFrame) -> str:
+    """Render a DataFrame as a GitHub-style Markdown pipe table.
+
+    Pure dependency-free implementation (no tabulate required).
+
+    Args:
+        df: DataFrame to render.
+
+    Returns:
+        Markdown-formatted table string (header | separator | rows),
+        or "(none)" if the DataFrame is empty.
+    """
+    if df.empty:
+        return "(none)"
+
+    # Header row
+    header = " | ".join(str(col) for col in df.columns)
+
+    # Separator row
+    separator = " | ".join("---" for _ in df.columns)
+
+    # Data rows
+    rows = []
+    for row in df.itertuples(index=False, name=None):
+        row_str = " | ".join(str(cell) for cell in row)
+        rows.append(row_str)
+
+    lines = [header, separator] + rows
+    return "\n".join(lines)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--history-days", type=int, default=180,
@@ -102,7 +133,6 @@ def main() -> None:
     out_model = REPO_ROOT / "data" / "dispatch" / "run_history.parquet"
     out_profile = REPO_ROOT / ADDRESS_PROFILE_REL
     save_model(model, out_model)
-    out_profile.parent.mkdir(parents=True, exist_ok=True)
     profile.to_parquet(out_profile, index=False)
 
     report_md = REPO_ROOT / "data" / "dispatch" / "history_report.md"
@@ -113,7 +143,7 @@ def main() -> None:
         f"- addresses with run history: {report['n_addresses']}",
         f"- habitually-large addresses: {report['n_habitually_large']}", "",
         "## Address runs (delivery_run + run_sheet preserved)", "",
-        report["address_runs"].to_markdown(index=False),
+        _md_table(report["address_runs"]),
     ]
     report_md.write_text("\n".join(lines))
     print(f"wrote {out_model.name}, {out_profile.name}, {report_md.name}")
