@@ -389,6 +389,50 @@ def get_sku_locations(
     return out
 
 
+def get_soh_by_expiry(
+    client: CartonCloudClient,
+    *,
+    customer_id: str,
+    product_codes: list[str] | None = None,
+    poll_interval: float = 10.0,
+    max_wait: float = 300.0,
+) -> list[dict[str, Any]]:
+    """Resolve available stock life per SKU via CC stock-on-hand.
+
+    Returns ``{product_code, expiry_date, qty}`` rows — one per (product,
+    expiry-batch) bucket. Aggregates by ``expiryDate`` + ``productType`` (both
+    in CC's accepted aggregate set; see get_sku_locations). Read-only: reuses
+    the existing SOH report-run plumbing. ``product_codes`` filters client-side.
+    """
+    items = get_stock_on_hand(
+        client,
+        customer_id=customer_id,
+        aggregate_by=["expiryDate", "productType"],
+        poll_interval=poll_interval,
+        max_wait=max_wait,
+    )
+    wanted = set(product_codes) if product_codes else None
+    out: list[dict[str, Any]] = []
+    for item in items:
+        props = item.get("properties") or {}
+        product = item.get("details", {}).get("product") or item.get("product") or {}
+        product_code = (product.get("references") or {}).get("code") or product.get("code")
+        if not product_code:
+            continue
+        if wanted is not None and product_code not in wanted:
+            continue
+        expiry = props.get("expiryDate") or item.get("expiryDate")
+        if isinstance(expiry, dict):
+            expiry = expiry.get("date") or expiry.get("value")
+        measures = item.get("measures") or item.get("quantity") or {}
+        qty = measures.get("quantity") if isinstance(measures, dict) else measures
+        out.append({"product_code": product_code,
+                    "expiry_date": expiry, "qty": qty})
+    log.info("get_soh_by_expiry: %d batch rows across %d SKUs",
+             len(out), len({r["product_code"] for r in out}))
+    return out
+
+
 def search_warehouse_locations(
     client: CartonCloudClient,
     *,
