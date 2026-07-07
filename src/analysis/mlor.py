@@ -53,6 +53,8 @@ def required_days(policy: MlorPolicy, *, delivery_company_norm: str,
 
 def _best_life_days(soh_for_sku: pd.DataFrame, as_of: date) -> float | None:
     """Max remaining-life days across in-stock batches, or None if no stock."""
+    if soh_for_sku is None or soh_for_sku.empty or "qty" not in soh_for_sku.columns:
+        return None
     avail = soh_for_sku[pd.to_numeric(soh_for_sku["qty"], errors="coerce").fillna(0) > 0]
     if avail.empty:
         return None

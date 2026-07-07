@@ -568,7 +568,8 @@ def run_wave_generation(
         if listed:
             emit("classify", "MLOR-listed destination present — pulling SOH-by-expiry")
             soh_by_expiry = pd.DataFrame(
-                get_soh_by_expiry(client, customer_id=soh_customer_id, product_codes=codes))
+                get_soh_by_expiry(client, customer_id=soh_customer_id, product_codes=codes),
+                columns=["product_code", "expiry_date", "qty"])
 
         classification = split_classify(
             metrics, rules,

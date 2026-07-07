@@ -107,3 +107,14 @@ def test_numeric_so_id_still_joins_and_flags():
     # With numeric so_id, the dict key is int but lookup was str, so no match,
     # offenders stays empty, and flag was False. Must be True now.
     assert row.mlor_flag is True and "FP-A" in row.mlor_reason
+
+
+def test_listed_order_with_columnless_empty_soh_flags_unavailable():
+    """Regression: column-less empty SOH frame should flag soh_unavailable, not crash."""
+    per_order = _per_order([["1", "WOOLWORTHS DC", "laverton vic 3028"]])
+    so_lines = pd.DataFrame([["1", "FP-A"]], columns=["so_id", "product_code"])
+    soh = pd.DataFrame([])  # Column-less empty frame (reproduces the crash)
+    policy = MlorPolicy(by_company={"WOOLWORTHS DC": 90})
+    out = evaluate_mlor(per_order, so_lines, soh, policy, as_of=date(2026, 7, 7))
+    row = out.iloc[0]
+    assert row.mlor_flag is True and "soh_unavailable" in row.mlor_reason
