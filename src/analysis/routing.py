@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import time as dt_time
 from pathlib import Path
 
@@ -74,6 +74,10 @@ DEFAULT_WAVE_CUTOFF = dt_time(13, 10)
 WAVE_POLL_TIMES = (dt_time(9, 10), dt_time(10, 10), dt_time(11, 10),
                    dt_time(12, 10), dt_time(13, 10))
 DEFAULT_EARLY_RELEASE_CARTONS = 30
+# A run releases a wave once its accumulated orders reach this many pallets of
+# cube; a run under it is held in "awaiting pick and pack" for the next poll and
+# only released at the final (13:10) cutoff (operator rule 2026-07-07).
+DEFAULT_MIN_PALLET_FRACTION = 1.0
 
 # Stream identifiers - used in output and downstream tooling.
 STREAM_PALLET = "1_pallet_pick"
@@ -109,11 +113,12 @@ class ConsigneeProfile:
 
 @dataclass
 class WavePlan:
-    """Wave release schedule for streams 2 + 3."""
+    """Wave release schedule."""
     per_wave: pd.DataFrame  # one row per (date, run_group, stream, wave_index)
     per_order_assignment: pd.DataFrame  # order_id -> wave_id mapping
     cutoff_used: dt_time
     early_release_cartons: int
+    held_order_ids: list = field(default_factory=list)  # under 1.0 pallet — wait for next poll
 
 
 # ---------- name normalisation ----------
@@ -720,6 +725,8 @@ def plan_waves(
     early_release_cartons: int = DEFAULT_EARLY_RELEASE_CARTONS,
     run_group_col: str = "delivery_state",
     include_immediate_streams: bool = False,
+    min_pallet_fraction: float = DEFAULT_MIN_PALLET_FRACTION,
+    hold_underfilled: bool = False,
 ) -> WavePlan:
     """Group wave-eligible orders into release waves.
 
@@ -768,10 +775,14 @@ def plan_waves(
     waves_summary_rows: list[dict] = []
     group_keys = ["receive_date", run_group_col, "stream"]
 
-    # --- accumulate with early-release + cutoff ---
-    # Bypass, bench AND pallet all group by run and accumulate on the poll
-    # schedule (operator 2026-07-07: "any pallet jobs can go onto a grouped
-    # wave"). Only unclassified (missing dims) stays an immediate side sheet.
+    # --- accumulate by run, release at >= min_pallet_fraction pallets of cube ---
+    # Bypass, bench AND pallet group by run and accumulate on the poll schedule
+    # (operator 2026-07-07: "any pallet jobs can go onto a grouped wave"). A run
+    # releases a wave once its accumulated cube reaches min_pallet_fraction
+    # pallets; a run still under that is HELD in awaiting-pick-and-pack for the
+    # next poll (hold_underfilled) and only released at the final 13:10 cutoff.
+    # Only unclassified (missing dims) stays an immediate side sheet.
+    held_ids: list = []
     eligible = work[work["stream"].isin([STREAM_BYPASS, STREAM_BENCH, STREAM_PALLET])].copy()
     if not eligible.empty:
         eligible = eligible.sort_values(
@@ -788,26 +799,32 @@ def plan_waves(
                     "cartons": float(row.total_cartons),
                     "ts_packed": row.ts_packed,
                 })
-                accumulated += float(row.total_cartons)
-                if accumulated >= early_release_cartons:
+                pf = getattr(row, "pallet_fraction", 0.0)
+                accumulated += 0.0 if pd.isna(pf) else float(pf)
+                if accumulated >= min_pallet_fraction:
                     wave_id = _make_wave_id(
                         receive_date, run_group, stream, wave_idx)
                     _emit_wave(
                         wave_id, receive_date, run_group, stream, wave_idx,
-                        wave_orders, "early_release",
+                        wave_orders, "filled_pallet",
                         waves_per_order_rows, waves_summary_rows,
                     )
                     wave_orders = []
                     accumulated = 0.0
                     wave_idx += 1
             if wave_orders:
-                wave_id = _make_wave_id(
-                    receive_date, run_group, stream, wave_idx)
-                _emit_wave(
-                    wave_id, receive_date, run_group, stream, wave_idx,
-                    wave_orders, "cutoff_release",
-                    waves_per_order_rows, waves_summary_rows,
-                )
+                # Under a full pallet. Hold for the next poll unless this is the
+                # final cutoff run (hold_underfilled=False), which flushes it.
+                if hold_underfilled:
+                    held_ids.extend(o["so_id"] for o in wave_orders)
+                else:
+                    wave_id = _make_wave_id(
+                        receive_date, run_group, stream, wave_idx)
+                    _emit_wave(
+                        wave_id, receive_date, run_group, stream, wave_idx,
+                        wave_orders, "cutoff_release",
+                        waves_per_order_rows, waves_summary_rows,
+                    )
 
     # --- stream 0 (unclassified / missing dims): one immediate side sheet ---
     if include_immediate_streams:
@@ -838,17 +855,17 @@ def plan_waves(
     per_wave_df = pd.DataFrame(waves_summary_rows)
 
     log.info(
-        "planned %d waves across %d orders (cutoff=%s, early=%d cartons, "
-        "immediate=%s)",
-        len(per_wave_df), len(per_order_df),
-        cutoff.strftime("%H:%M"), early_release_cartons,
-        include_immediate_streams,
+        "planned %d waves across %d orders (min_pallet=%.2f, cutoff=%s, "
+        "held for next poll=%d orders, immediate=%s)",
+        len(per_wave_df), len(per_order_df), min_pallet_fraction,
+        cutoff.strftime("%H:%M"), len(held_ids), include_immediate_streams,
     )
 
     return WavePlan(
         per_wave=per_wave_df,
         per_order_assignment=per_order_df,
         cutoff_used=cutoff,
+        held_order_ids=held_ids,
         early_release_cartons=early_release_cartons,
     )
 

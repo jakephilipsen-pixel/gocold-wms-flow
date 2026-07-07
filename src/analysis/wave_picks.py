@@ -295,6 +295,8 @@ def generate_wave_pick_sheets(
     run_group_col: str = "delivery_state",
     early_release_cartons: int | None = None,
     include_immediate_streams: bool = False,
+    min_pallet_fraction: float | None = None,
+    hold_underfilled: bool = False,
 ) -> WaveGenerationResult:
     """Build wave pick sheets from a stream classification.
 
@@ -368,9 +370,12 @@ def generate_wave_pick_sheets(
         return result
 
     # Reuse the routing module's wave planner.
-    plan_kwargs: dict = {"run_group_col": run_group_col}
+    plan_kwargs: dict = {"run_group_col": run_group_col,
+                         "hold_underfilled": hold_underfilled}
     if early_release_cartons is not None:
         plan_kwargs["early_release_cartons"] = early_release_cartons
+    if min_pallet_fraction is not None:
+        plan_kwargs["min_pallet_fraction"] = min_pallet_fraction
     plan_kwargs["include_immediate_streams"] = include_immediate_streams
     wave_plan = plan_waves(classification, **plan_kwargs)
 

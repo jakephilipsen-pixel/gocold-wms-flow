@@ -14,7 +14,7 @@ def test_pallet_stream_produces_a_sheet_when_immediate_enabled():
         "so_id": "p1", "so_ref": "SO-1", "customer_name": "Forage",
         "delivery_company": "Acme", "delivery_suburb": "Scoresby",
         "delivery_state": "VIC", "delivery_postcode": "3179",
-        "stream": STREAM_PALLET, "total_cartons": 80,
+        "stream": STREAM_PALLET, "total_cartons": 80, "pallet_fraction": 1.5,
         "ts_packed": "2026-06-07T08:00:00+10:00", "predicted_run": "RUN-A",
     }])
     classification = StreamClassification(

@@ -351,7 +351,8 @@ def test_carton_split_is_a_noop_with_cube_only_cc_dims(tmp_path, fake_cc):
     _write_dispatch_plan(plan_dir, [("id-SO-1", "RUN-A", "stable")])
     settings = WaveRunSettings(
         repo_root=_ROOT, out_dir=tmp_path / "waves",
-        dispatch_plan_dir=plan_dir, min_full_cartons=1)
+        dispatch_plan_dir=plan_dir, min_full_cartons=1,
+        hold_underfilled=False)   # release the single small order so we can inspect its picks
     result = run_wave_generation(settings, events.append)
 
     assert result.status == "success", [
