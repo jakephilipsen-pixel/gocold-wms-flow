@@ -39,3 +39,57 @@ def test_absent_file_is_empty_policy(tmp_path):
     policy = load_mlor_policy(tmp_path / "missing.toml")
     assert policy.by_company == {} and policy.by_address == {}
     assert required_days(policy, delivery_company_norm="X", address_key="y") is None
+
+
+from datetime import date
+
+import pandas as pd
+
+from analysis.mlor import MlorPolicy, evaluate_mlor
+
+
+def _per_order(rows):
+    return pd.DataFrame(rows, columns=["so_id", "delivery_company_norm", "address_key"])
+
+
+def test_unlisted_order_not_evaluated():
+    per_order = _per_order([["1", "SOME CAFE", "fitzroy vic 3065"]])
+    so_lines = pd.DataFrame([["1", "FP-A"]], columns=["so_id", "product_code"])
+    soh = pd.DataFrame([["FP-A", "2026-08-01", 10]],
+                       columns=["product_code", "expiry_date", "qty"])
+    out = evaluate_mlor(per_order, so_lines, soh, MlorPolicy(), as_of=date(2026, 7, 7))
+    row = out.iloc[0]
+    assert row.mlor_listed is False and row.mlor_flag is False
+
+
+def test_listed_order_with_enough_life_not_flagged():
+    per_order = _per_order([["1", "WOOLWORTHS DC", "laverton vic 3028"]])
+    so_lines = pd.DataFrame([["1", "FP-A"]], columns=["so_id", "product_code"])
+    soh = pd.DataFrame([["FP-A", "2026-12-01", 10]],
+                       columns=["product_code", "expiry_date", "qty"])
+    policy = MlorPolicy(by_company={"WOOLWORTHS DC": 90})
+    out = evaluate_mlor(per_order, so_lines, soh, policy, as_of=date(2026, 7, 7))
+    row = out.iloc[0]
+    assert row.mlor_listed is True and row.mlor_flag is False
+    assert row.mlor_best_life_days >= 90
+
+
+def test_listed_order_with_short_life_flagged():
+    per_order = _per_order([["1", "WOOLWORTHS DC", "laverton vic 3028"]])
+    so_lines = pd.DataFrame([["1", "FP-A"]], columns=["so_id", "product_code"])
+    soh = pd.DataFrame([["FP-A", "2026-08-01", 10]],  # ~25 days
+                       columns=["product_code", "expiry_date", "qty"])
+    policy = MlorPolicy(by_company={"WOOLWORTHS DC": 90})
+    out = evaluate_mlor(per_order, so_lines, soh, policy, as_of=date(2026, 7, 7))
+    row = out.iloc[0]
+    assert row.mlor_flag is True and "FP-A" in row.mlor_reason
+
+
+def test_listed_sku_with_no_stock_flags_soh_unavailable():
+    per_order = _per_order([["1", "WOOLWORTHS DC", "laverton vic 3028"]])
+    so_lines = pd.DataFrame([["1", "FP-A"]], columns=["so_id", "product_code"])
+    soh = pd.DataFrame([], columns=["product_code", "expiry_date", "qty"])
+    policy = MlorPolicy(by_company={"WOOLWORTHS DC": 90})
+    out = evaluate_mlor(per_order, so_lines, soh, policy, as_of=date(2026, 7, 7))
+    row = out.iloc[0]
+    assert row.mlor_flag is True and "soh_unavailable" in row.mlor_reason
