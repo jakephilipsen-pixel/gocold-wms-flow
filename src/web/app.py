@@ -5,7 +5,9 @@ Server-rendered (Jinja2) + HTMX + SSE. One process, no build step.
 """
 from __future__ import annotations
 
+import asyncio
 import time
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -14,13 +16,16 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from wave_runner import WaveRunSettings, _load_dotenv
+from . import released_state as rs
 from . import runs as runs_mod
 from .jobs import HistoryJobManager, JobManager
+from .poll_service import PollService
+from .wave_schedule import MELBOURNE
 
 _HERE = Path(__file__).resolve().parent
 
 
-def create_app(repo_root: Path | None = None) -> FastAPI:
+def create_app(repo_root: Path | None = None, *, start_scheduler: bool = True) -> FastAPI:
     repo_root = repo_root or _HERE.parent.parent
     waves_base = repo_root / "data" / "processed" / "waves"
     _load_dotenv(repo_root / ".env")
@@ -36,11 +41,24 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
     app.state.history_manager = history_manager
     app.state.templates = templates
 
+    manifests_base = repo_root / "data" / "processed" / "wave_manifests"
+    logo_path = repo_root / "assets" / "gocold_logo.png"
+    poll_service = PollService(
+        WaveRunSettings(repo_root=repo_root), manifests_base,
+        logo_path=(logo_path if logo_path.exists() else None))
+    app.state.poll_service = poll_service
+
+    if start_scheduler:
+        @app.on_event("startup")
+        async def _start_polls():  # pragma: no cover - timing loop
+            app.state.poll_task = asyncio.create_task(poll_service.run_scheduler())
+
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request):
         return templates.TemplateResponse(request, "index.html", {
             "runs": runs_mod.list_runs(waves_base),
             "history_job": history_manager.latest(),
+            "waves": poll_service.status(datetime.now(MELBOURNE)),
         })
 
     @app.post("/history/rebuild", response_class=HTMLResponse)
@@ -58,6 +76,7 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
             "runs": runs_mod.list_runs(waves_base),
             "history_job": history_manager.latest(),
             "history_message": history_message,
+            "waves": poll_service.status(datetime.now(MELBOURNE)),
         })
 
     @app.post("/runs", response_class=HTMLResponse)
@@ -130,6 +149,31 @@ def create_app(repo_root: Path | None = None) -> FastAPI:
         except (ValueError, FileNotFoundError):
             raise HTTPException(status_code=404, detail="file not found")
         return FileResponse(path, filename=name)
+
+    @app.get("/waves/today", response_class=HTMLResponse)
+    def waves_today(request: Request):
+        status = poll_service.status(datetime.now(MELBOURNE))
+        return templates.TemplateResponse(
+            request, "_waves_today.html", {"waves": status})
+
+    @app.get("/waves/download")
+    def waves_download():
+        status = poll_service.status(datetime.now(MELBOURNE))
+        if not status["ready"]:
+            raise HTTPException(status_code=404, detail="no waves ready")
+        rec = rs.load(manifests_base, datetime.now(MELBOURNE)
+                      .strftime("%Y-%m-%d")).latest()
+        return FileResponse(rec.pdf_path, filename=f"waves_{rec.poll}.pdf",
+                            media_type="application/pdf")
+
+    @app.get("/waves/download/{poll}")
+    def waves_download_poll(poll: str):
+        date = datetime.now(MELBOURNE).strftime("%Y-%m-%d")
+        for rec in rs.load(manifests_base, date).polls:
+            if rec.poll == poll:
+                return FileResponse(rec.pdf_path, filename=f"waves_{poll}.pdf",
+                                    media_type="application/pdf")
+        raise HTTPException(status_code=404, detail="poll not found")
 
     return app
 

@@ -79,6 +79,28 @@ until the slotting logic has been validated against reality for a quarter.
   (127.0.0.1:8078); published at runs.rolodex-ai.com via the `wms-runs`
   Cloudflare tunnel. Read-only against CC. The build core is
   `src/dispatch/runner.py`, shared with the CLI.
+- `src/web/`: the pick-bench wave console (FastAPI + HTMX + SSE, launcher
+  `scripts/serve_web.py`, 127.0.0.1:8000) now also runs the **scheduled
+  wave-manifest poll** (`src/web/poll_service.py`, `wave_schedule.py`,
+  `released_state.py`, `wave_manifest.py`, `output/manifest_pdf.py`). On
+  app startup (`create_app(..., start_scheduler=True)`, the default —
+  tests pass `start_scheduler=False` so no scheduler task, and therefore
+  no CartonCloud call, ever runs under pytest) it launches
+  `PollService.run_scheduler()`, which fires one read-only CC pull per
+  scheduled poll time (Melbourne tz), diffs against the day's
+  already-released orders, and — when there's something new — writes a
+  driver-allocation cover-sheet PDF. The dashboard's "Today's waves" panel
+  (`GET /waves/today`, HTMX `hx-trigger="every 20s"`) shows the poll
+  schedule and flips the "Download waves" button grey→green the moment a
+  poll produces waves; `GET /waves/download` serves the latest poll's PDF
+  (404 if nothing's ready yet) and `GET /waves/download/{poll}` serves
+  any specific past poll. Same read-only-against-CC guarantee as the rest
+  of the console — the scheduler only ever calls the existing
+  `wave_manifest.run_poll` read path, never writes. **Before this goes
+  live on the NUC, remove the standalone NUC wave-cron entry** (if one
+  exists from an earlier manual-trigger setup) — the in-process scheduler
+  now owns the poll cadence and a leftover cron job would double-run polls
+  and could double-print manifests.
 - `dim-capture-app/` (its own git repo): the floor-facing dim **capture +
   CC-sync** web app (React + Node/Express + Postgres, docker compose behind
   nginx). Putaway scans a SKU, enters L/W/H/weight + photos; the backend

@@ -1,0 +1,24 @@
+<div id="waves-today" class="card mb" data-ready="{{ 'true' if waves.ready else 'false' }}"
+     hx-get="/waves/today" hx-trigger="every 20s" hx-swap="outerHTML">
+  <div class="wt-head">
+    <h4>Today's waves</h4>
+    <div class="wt-sched">
+      {% for p in waves.schedule %}
+        <span class="poll {{ 'done' if p.done else '' }}">{{ p.label }}</span>
+      {% endfor %}
+    </div>
+  </div>
+  {% if waves.ready %}
+    <a class="dl-btn green" href="/waves/download">⬇ Download waves
+      <span>({{ waves.latest.n_waves }} ready)</span></a>
+  {% else %}
+    <span class="dl-btn grey">Download waves <span>— waiting for next poll</span></span>
+  {% endif %}
+  {% if waves.polls %}
+    <div class="wt-polls">
+      {% for p in waves.polls %}
+        <a href="/waves/download/{{ p.poll }}">{{ p.poll[:2] }}:{{ p.poll[2:] }} · {{ p.n_waves }} waves</a>
+      {% endfor %}
+    </div>
+  {% endif %}
+</div>
