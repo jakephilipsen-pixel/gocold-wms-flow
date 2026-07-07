@@ -286,3 +286,29 @@ CartonCloud (read-only)       ▼
    rebuild, badges on existing sheets/console. Read-only.
 2. **Phase 2 (candidate):** `min_life_pct` MLOR once a shelf-life master exists;
    seasonality-aware run weighting; per-order override in the console.
+
+---
+
+## Amendment 2026-07-07 — dims source = CartonCloud (supersedes local xlsx)
+
+**Decision (Jake):** the pipeline reads carton dims from **CartonCloud**, not the local
+`data/dims/*.xlsx` capture sheet. Scope: **whole pipeline** (build_history's size profile
+*and* wave_runner). CC is now the dims source of truth (the dims task is CLOSED/hand-entered
+in CC, ~421 SKUs, magnitude-verified — GROUND_TRUTH §6).
+
+- **UoM & units:** read L/W/H off the **Each/Base UoM** (`defaultUnitOfMeasure`), values are
+  **METRES** (per `DIMS_UOM_STATE.md`; the `dims_write/approve.py:20,38` "mm" comments are
+  stale carry-over). Convert **metres→mm (×1000)** per dimension, then
+  `outer_cube_mm3 = L_mm × W_mm × H_mm`.
+- **Read mechanism:** CC L/W/H exist **only under v8**; `warehouse-products/search` runs at v1
+  (no dims). So enumerate active products via `search_warehouse_products`, then read each under
+  **v8** (`read_product_for_dims` + `resolve_base_uom`, reused from `dims_write`). One-off per
+  manual rebuild.
+- **Cube-only:** CC carries L/W/H/weight per UoM but **not** `cartons_per_pallet`, `pickbench`,
+  or `inner_pack_qty`. Those columns are emitted as NaN/None. Consequence: `pallet_fraction` is
+  **cube-only** (the positions term drops); `pickbench`-based bench/bypass classification is
+  unavailable — handled explicitly at the wave_runner wiring (open item, resolve at Task 10).
+- **Caching:** dims are stable, so the manual `build_history` step pulls CC dims **once** and
+  caches `data/dims/cc_dims.parquet`; both the size profile and wave_runner read that cache
+  (no per-wave-run product pulls). A **magnitude sanity check** (raw metres dim > ~5 m ⇒
+  probable mm-as-metres entry) guards the historical unit trap.
