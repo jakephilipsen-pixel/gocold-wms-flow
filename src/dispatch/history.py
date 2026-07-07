@@ -41,7 +41,7 @@ def compute_run_history(
     records: list[dict[str, Any]],
     *,
     as_of: date | None = None,
-    window_days: int = 90,
+    window_days: int = 180,
     half_life_days: int = 30,
 ) -> RunHistoryModel:
     """Aggregate consignment records into per-address run candidates.

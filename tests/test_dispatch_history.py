@@ -37,3 +37,9 @@ def test_model_round_trips_through_parquet(tmp_path):
     loaded = load_model(p)
     assert loaded.by_address["a"][0].run == "West-Tue"
     assert loaded.by_address["a"][0].last_seen == date(2026, 6, 3)
+
+
+def test_default_window_is_180_days():
+    import inspect
+    from dispatch.history import compute_run_history
+    assert inspect.signature(compute_run_history).parameters["window_days"].default == 180
