@@ -90,4 +90,7 @@ class PollService:
                 continue
             _poll_time, secs = nxt
             await asyncio.sleep(max(1.0, secs) + 2)
-            self.run_once(datetime.now(ws.MELBOURNE))
+            try:
+                self.run_once(datetime.now(ws.MELBOURNE))
+            except Exception:  # noqa: BLE001
+                log.exception("wave poll scheduler tick failed")

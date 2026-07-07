@@ -1,7 +1,7 @@
 import pandas as pd
 
 from analysis.routing import (
-    STREAM_BENCH, STREAM_BYPASS, STREAM_PALLET, StreamClassification)
+    STREAM_BENCH, STREAM_BYPASS, StreamClassification)
 from web import wave_manifest as wm
 
 

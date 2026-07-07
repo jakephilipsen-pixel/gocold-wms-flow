@@ -5,7 +5,7 @@ clock; the scheduler in ``poll_service`` supplies the real time.
 """
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from analysis.routing import WAVE_POLL_TIMES

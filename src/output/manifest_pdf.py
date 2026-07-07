@@ -64,8 +64,7 @@ def _wave_flowables(w, date_label: str) -> list:
 
 
 def build_manifest_pdf(waves, out_path: Path, *, date_label: str,
-                       logo_path: Path | None = None,
-                       generated_at: str | None = None) -> Path:
+                       logo_path: Path | None = None) -> Path:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc = SimpleDocTemplate(str(out_path), pagesize=A4,

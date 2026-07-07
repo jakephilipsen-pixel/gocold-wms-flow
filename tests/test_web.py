@@ -85,7 +85,7 @@ def test_file_path_rejects_traversal(tmp_path):
 def client(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     import web.app as appmod
-    app = appmod.create_app(repo_root=tmp_path)
+    app = appmod.create_app(repo_root=tmp_path, start_scheduler=False)
     return TestClient(app)
 
 
@@ -115,7 +115,7 @@ def test_post_runs_starts_job_and_returns_progress_panel(tmp_path, monkeypatch):
         progress(ProgressEvent("done", "done", "ok"))
         return RunResult("20260604_081200", tmp_path, {"n_waves": 0}, "empty")
 
-    app = appmod.create_app(repo_root=tmp_path)
+    app = appmod.create_app(repo_root=tmp_path, start_scheduler=False)
     app.state.manager._runner = fake_run
     client = TestClient(app)
     r = client.post("/runs", data={
@@ -144,7 +144,7 @@ def test_post_runs_rejects_when_active(tmp_path):
         time.sleep(0.3)
         return RunResult("s", tmp_path, {}, "success")
 
-    app = appmod.create_app(repo_root=tmp_path)
+    app = appmod.create_app(repo_root=tmp_path, start_scheduler=False)
     app.state.manager._runner = slow
     client = TestClient(app)
     form = {"status": "X", "customer_name": "", "pallet_fraction_threshold": "0.7",
@@ -164,7 +164,7 @@ def test_stream_emits_events(tmp_path):
         progress(ProgressEvent("done", "all done", "ok"))
         return RunResult("r", tmp_path, {"n_waves": 0}, "empty")
 
-    app = appmod.create_app(repo_root=tmp_path)
+    app = appmod.create_app(repo_root=tmp_path, start_scheduler=False)
     app.state.manager._runner = fake_run
     client = TestClient(app)
     form = {"status": "X", "customer_name": "", "pallet_fraction_threshold": "0.7",
@@ -277,7 +277,7 @@ def test_post_runs_passes_min_full_cartons(tmp_path):
         seen["min_full_cartons"] = settings.min_full_cartons
         return RunResult("r", tmp_path, {"n_waves": 0}, "empty")
 
-    app = appmod.create_app(repo_root=tmp_path)
+    app = appmod.create_app(repo_root=tmp_path, start_scheduler=False)
     app.state.manager._runner = fake_run
     client = TestClient(app)
     client.post("/runs", data={
@@ -414,7 +414,7 @@ def test_post_history_rebuild_starts_job_and_reports_started(tmp_path):
         import subprocess
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
-    app = appmod.create_app(repo_root=tmp_path)
+    app = appmod.create_app(repo_root=tmp_path, start_scheduler=False)
     app.state.history_manager._runner = fake_runner
     client = TestClient(app)
     r = client.post("/history/rebuild")
@@ -432,7 +432,7 @@ def test_post_history_rebuild_rejects_when_active(tmp_path):
         _time.sleep(0.3)
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    app = appmod.create_app(repo_root=tmp_path)
+    app = appmod.create_app(repo_root=tmp_path, start_scheduler=False)
     app.state.history_manager._runner = slow
     client = TestClient(app)
     client.post("/history/rebuild")
