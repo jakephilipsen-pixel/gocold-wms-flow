@@ -80,7 +80,7 @@ def evaluate_mlor(per_order: pd.DataFrame, so_lines: pd.DataFrame,
 
     soh_by_sku = {code: g for code, g in soh_by_expiry.groupby("product_code")} \
         if not soh_by_expiry.empty else {}
-    lines_by_order = {sid: g["product_code"].dropna().unique().tolist()
+    lines_by_order = {str(sid): g["product_code"].dropna().unique().tolist()
                       for sid, g in so_lines.groupby("so_id")} \
         if not so_lines.empty else {}
 

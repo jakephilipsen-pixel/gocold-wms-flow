@@ -93,3 +93,17 @@ def test_listed_sku_with_no_stock_flags_soh_unavailable():
     out = evaluate_mlor(per_order, so_lines, soh, policy, as_of=date(2026, 7, 7))
     row = out.iloc[0]
     assert row.mlor_flag is True and "soh_unavailable" in row.mlor_reason
+
+
+def test_numeric_so_id_still_joins_and_flags():
+    """Regression: so_id keys must be dtype-robust (int64 should match str lookup)."""
+    per_order = _per_order([[1, "WOOLWORTHS DC", "laverton vic 3028"]])  # int, not str
+    so_lines = pd.DataFrame([[1, "FP-A"]], columns=["so_id", "product_code"])  # int
+    soh = pd.DataFrame([["FP-A", "2026-08-01", 10]],  # ~25 days, < 90 day requirement
+                       columns=["product_code", "expiry_date", "qty"])
+    policy = MlorPolicy(by_company={"WOOLWORTHS DC": 90})
+    out = evaluate_mlor(per_order, so_lines, soh, policy, as_of=date(2026, 7, 7))
+    row = out.iloc[0]
+    # With numeric so_id, the dict key is int but lookup was str, so no match,
+    # offenders stays empty, and flag was False. Must be True now.
+    assert row.mlor_flag is True and "FP-A" in row.mlor_reason
