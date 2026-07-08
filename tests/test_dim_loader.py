@@ -17,8 +17,6 @@ import pytest
 
 from analysis.dim_loader import _find_col, load_dimensions
 
-_ROOT = Path(__file__).resolve().parent.parent
-
 
 # ---------- the matcher ----------
 
@@ -77,12 +75,8 @@ def test_no_false_substring_match():
     assert _find_col(df, "total layers per pallet") == "Total layers per pallet"
 
 
-# ---------- end-to-end against the real drifted file ----------
+# ---------- each-rework header resolution (synthetic sheet) ----------
 
-@pytest.mark.skipif(
-    not (_ROOT / "dims.ods").exists(),
-    reason="dims.ods not present",
-)
 def test_each_rework_headers_resolve(monkeypatch):
     """The Jun-2026 each-rework relabelled the kept per-each dims "Each * (mm)" and the
     carton-qty column "CT Qty per pallet" (carton/"Outer" dims split out). These must resolve to
@@ -112,20 +106,47 @@ def test_each_rework_headers_resolve(monkeypatch):
     assert bool(df.set_index("product_code").loc["AE-2CB", "measurement_complete"]) is False
 
 
-def test_june_ods_template_loads():
-    """The June-2026 ODS (renamed columns) must load, not raise."""
-    odf = pytest.importorskip("odf")  # noqa: F841 - just gate on the engine
-    df = load_dimensions(_ROOT / "dims.ods")
+def test_june_ods_template_loads(tmp_path):
+    """A real .ods carrying the June-2026 renamed headers loads through the odf
+    engine and its prefix-renamed columns resolve (not raise, not silently NA).
 
-    assert len(df) == 409
+    Hermetic: we round-trip the sheet through the odf engine ourselves rather
+    than read a stray, untracked file from the repo root, so the guard is
+    reproducible on a clean checkout / CI / the NUC.
+    """
+    pytest.importorskip("odf")  # gate on the ODF engine (used to write and read)
+
+    # The renames operators actually produced (AUDIT R6): the carton-qty and
+    # inner-pack headers only resolve via the tolerant prefix tier, and "leyers"
+    # is the operator typo. The carton-qty rename used to raise a hard ValueError.
+    sheet = pd.DataFrame({
+        "Product Code": ["RK-001", "RK-002", "RK-003"],
+        "Outer L (mm)": [230, 255, 300],
+        "Outer W (mm)": [140, 230, 200],
+        "Outer H (mm)": [205, 150, 180],
+        "Outer Weight (kg)": [1.3, 2.2, 3.0],
+        "Inner Pack Qty per outer": [6, 12, 8],
+        "Outer Carton Qty per pallet for putawsay": [40, 36, 48],
+        "total leyers per pallet": [5, 4, 6],
+        "Measured By": ["A", "A", "B"],
+        "Date Measured": ["2026-06-01", "2026-06-01", "2026-06-01"],
+    })
+    path = tmp_path / "june_template.ods"
+    # Real templates carry the header on row 4; read_capture_sheet uses header=3.
+    with pd.ExcelWriter(path, engine="odf") as writer:
+        sheet.to_excel(writer, sheet_name="SKU Capture", startrow=3, index=False)
+
+    df = load_dimensions(path)
+
+    assert len(df) == 3
     # required dims resolved
     assert df["outer_l_mm"].notna().all()
-    # the previously-fatal carton-qty column now resolves for nearly all rows
-    assert df["cartons_per_pallet"].notna().sum() >= 390
+    # the previously-fatal carton-qty rename now resolves for every row
+    assert df["cartons_per_pallet"].notna().all()
     # the renamed inner-pack column resolves (was silently NA before)
-    assert df["inner_pack_qty"].notna().sum() >= 400
+    assert df["inner_pack_qty"].notna().all()
     # the "total leyers" typo'd layers column resolves
-    assert df["layers_per_pallet"].notna().sum() >= 400
+    assert df["layers_per_pallet"].notna().all()
 
 
 # ---------- exposed helpers reused by the read-only preflight validator ----------

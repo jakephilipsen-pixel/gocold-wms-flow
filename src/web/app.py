@@ -25,10 +25,16 @@ from .wave_schedule import MELBOURNE
 _HERE = Path(__file__).resolve().parent
 
 
-def create_app(repo_root: Path | None = None, *, start_scheduler: bool = True) -> FastAPI:
+def create_app(repo_root: Path | None = None, *, start_scheduler: bool = True,
+               now_fn=None) -> FastAPI:
     repo_root = repo_root or _HERE.parent.parent
     waves_base = repo_root / "data" / "processed" / "waves"
     _load_dotenv(repo_root / ".env")
+
+    # Single clock seam. Everything time-dependent reads app.state.now_fn() so the
+    # poll (PollService, which already takes an injected now) and the dashboard
+    # routes share one clock — tests inject a fixed now instead of racing wall time.
+    now_fn = now_fn or (lambda: datetime.now(MELBOURNE))
 
     app = FastAPI(title="Go Cold Wave Pick Console")
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="static")
@@ -47,6 +53,7 @@ def create_app(repo_root: Path | None = None, *, start_scheduler: bool = True) -
         WaveRunSettings(repo_root=repo_root), manifests_base,
         logo_path=(logo_path if logo_path.exists() else None))
     app.state.poll_service = poll_service
+    app.state.now_fn = now_fn
 
     if start_scheduler:
         @app.on_event("startup")
@@ -58,7 +65,7 @@ def create_app(repo_root: Path | None = None, *, start_scheduler: bool = True) -
         return templates.TemplateResponse(request, "index.html", {
             "runs": runs_mod.list_runs(waves_base),
             "history_job": history_manager.latest(),
-            "waves": poll_service.status(datetime.now(MELBOURNE)),
+            "waves": poll_service.status(now_fn()),
         })
 
     @app.post("/history/rebuild", response_class=HTMLResponse)
@@ -76,7 +83,7 @@ def create_app(repo_root: Path | None = None, *, start_scheduler: bool = True) -
             "runs": runs_mod.list_runs(waves_base),
             "history_job": history_manager.latest(),
             "history_message": history_message,
-            "waves": poll_service.status(datetime.now(MELBOURNE)),
+            "waves": poll_service.status(now_fn()),
         })
 
     @app.post("/runs", response_class=HTMLResponse)
@@ -152,23 +159,23 @@ def create_app(repo_root: Path | None = None, *, start_scheduler: bool = True) -
 
     @app.get("/waves/today", response_class=HTMLResponse)
     def waves_today(request: Request):
-        status = poll_service.status(datetime.now(MELBOURNE))
+        status = poll_service.status(now_fn())
         return templates.TemplateResponse(
             request, "_waves_today.html", {"waves": status})
 
     @app.get("/waves/download")
     def waves_download():
-        status = poll_service.status(datetime.now(MELBOURNE))
+        now = now_fn()
+        status = poll_service.status(now)
         if not status["ready"]:
             raise HTTPException(status_code=404, detail="no waves ready")
-        rec = rs.load(manifests_base, datetime.now(MELBOURNE)
-                      .strftime("%Y-%m-%d")).latest()
+        rec = rs.load(manifests_base, now.strftime("%Y-%m-%d")).latest()
         return FileResponse(rec.pdf_path, filename=f"waves_{rec.poll}.pdf",
                             media_type="application/pdf")
 
     @app.get("/waves/download/{poll}")
     def waves_download_poll(poll: str):
-        date = datetime.now(MELBOURNE).strftime("%Y-%m-%d")
+        date = now_fn().strftime("%Y-%m-%d")
         for rec in rs.load(manifests_base, date).polls:
             if rec.poll == poll:
                 return FileResponse(rec.pdf_path, filename=f"waves_{poll}.pdf",
